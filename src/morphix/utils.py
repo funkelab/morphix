@@ -1,4 +1,5 @@
 import json
+import os
 import pickle
 
 import equinox as eqx
@@ -25,6 +26,8 @@ def load_lineage(filename):
 
 def save_model(filename, model):
     """Save a model to file."""
+    # make sure the output directory exists:
+    os.makedirs(os.path.dirname(filename), exist_ok=True)
     with open(filename, "wb") as file:
         file.write((json.dumps(model.hyperparameters()) + "\n").encode())
         eqx.tree_serialise_leaves(file, model)
