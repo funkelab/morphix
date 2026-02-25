@@ -37,6 +37,10 @@ class LineageViewer(QWidget):
 
             Set to a value >0 to show inactive cells.
 
+        target:
+
+            An optional target lineage to compare against.
+
         parent:
 
             QWidget parent.
@@ -47,6 +51,7 @@ class LineageViewer(QWidget):
         lineages: Cell | list[Cell],
         delta_t: float,
         inactive_cell_opacity: float = 0.0,
+        target: Cell | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -106,15 +111,20 @@ class LineageViewer(QWidget):
         self.camera.look_at((0, 0, 0))
         self.set_controller("fly")
 
-        self.scenes = [
-            Scene(
-                lineage,
-                delta_t=delta_t,
-                inactive_cell_opacity=inactive_cell_opacity,
-                grid_y=-5.0,
-            )
-            for lineage in self.lineages
-        ]
+        self.scenes = []
+        for lineage in self.lineages:
+            try:
+                self.scenes.append(
+                    Scene(
+                        lineage,
+                        delta_t=delta_t,
+                        inactive_cell_opacity=inactive_cell_opacity,
+                        grid_y=-5.0,
+                        target=target,
+                    )
+                )
+            except ValueError as e:
+                print(f"Skipping a lineage: {e}")
         self.active_scene = self.scenes[0]
         self.canvas.request_draw(
             lambda: self.renderer.render(self.active_scene, self.camera)

@@ -21,6 +21,24 @@ class Cell(eqx.Module):
     division_plane: jax.Array | None = None
 
     @property
+    def num_samples(self) -> int:
+        # parent: (s, t, n) for s samples, t timesteps, n cells
+        #            (t, n) for t timesteps, n cells
+        #              (n,) for n cells
+        #               (,) for a single cell
+        if len(self.parent.shape) <= 2:
+            return 0
+        else:
+            return self.parent.shape[-3]
+
+    @property
+    def num_timesteps(self) -> int:
+        if len(self.parent.shape) <= 1:
+            return 0
+        else:
+            return self.parent.shape[-2]
+
+    @property
     def num_cells(self) -> int:
         if len(self.parent.shape) == 0:
             return 1

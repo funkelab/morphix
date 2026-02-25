@@ -22,6 +22,10 @@ class Scene(gfx.Scene):
         inactive_cell_opacity:
 
             Set to a value >0 to show inactive cells.
+
+        target:
+
+            An optional target lineage to compare against.
     """
 
     def __init__(
@@ -30,6 +34,7 @@ class Scene(gfx.Scene):
         delta_t: float = 1.0,
         inactive_cell_opacity: float = 0.0,
         grid_y: float | None = None,
+        target: Cell | None = None,
     ):
         super().__init__()
 
@@ -49,6 +54,13 @@ class Scene(gfx.Scene):
         self.highlight_color = (1, 0.3, 0.8)
         self.hover_color = (0.8, 0.7, 0.8)
         self.molecule_colors = random_colors(self.num_molecules)
+        self.target_color = (0.5, 0.5, 0.5)
+
+        self.target = target
+        if self.target is not None:
+            assert self.target.num_timesteps == self.lineage.num_timesteps, (
+                "target must have the same number of timesteps as the given lineage"
+            )
 
         ######################
         # add scene elements #
@@ -206,6 +218,25 @@ class Scene(gfx.Scene):
             mesh.local.scale = (s, s, s)
             mesh.render_order = 1 if active[i] else 2
             cell_meshes.append(mesh)
+
+        # draw target cells as well, if given
+        if self.target is not None:
+            for i in range(self.target.num_cells):
+                if not self.target.active[t, i]:
+                    continue
+                material = gfx.MeshPhongMaterial(
+                    color=self.target_color,
+                    opacity=0.8,
+                    alpha_mode="blend",
+                    shininess=100,
+                    side="front",
+                )
+                mesh = gfx.Mesh(self.sphere, material)
+                mesh.local.position = self.target.position[t, i]
+                s = float(self.target.radius[t, i])
+                mesh.local.scale = (s, s, s)
+                mesh.render_order = 1
+                cell_meshes.append(mesh)
 
         # draw lines from each cell to its parent in previous timestep
         if t > 0:
