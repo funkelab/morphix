@@ -24,6 +24,38 @@ def load_lineage(filename):
         return pickle.load(file)
 
 
+def load_lineage_json(filename, max_num_cells, num_timesteps):
+    """Load a lineage from a JSON file."""
+    with open(filename) as f:
+        lineage = json.load(f)[:num_timesteps]
+
+    positions = [[cell["pos"] for cell in frame] for frame in lineage]
+    parents = [[cell["parent"] for cell in frame] for frame in lineage]
+
+    # pad for inactive cells
+    positions = [p + [[0, 0, 0]] * (max_num_cells - len(p)) for p in positions]
+    parents = [p + [-1] * (max_num_cells - len(p)) for p in parents]
+
+    # turn into jax arrays
+    positions = jnp.array(positions, dtype=jnp.float32)
+    parents = jnp.array(parents, dtype=jnp.int16)
+
+    num_timesteps, num_cells = positions.shape[:2]
+
+    return Cell(
+        position=positions,
+        parent=parents,
+        radius=jnp.ones((num_timesteps, num_cells), dtype=jnp.float32),
+        state=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
+        secretion=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
+        concentration=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
+        p_split=jnp.zeros((num_timesteps, num_cells), dtype=jnp.float32),
+        split=jnp.zeros((num_timesteps, num_cells), dtype=jnp.bool),
+        motility_force=jnp.zeros((num_timesteps, num_cells, 3), dtype=jnp.float32),
+        mechanical_force=jnp.zeros((num_timesteps, num_cells, 3), dtype=jnp.float32),
+    )
+
+
 def save_model(filename, model):
     """Save a model to file."""
     # make sure the output directory exists:
