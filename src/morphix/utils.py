@@ -29,23 +29,32 @@ def load_lineage_json(filename, max_num_cells, num_timesteps):
     with open(filename) as f:
         lineage = json.load(f)[:num_timesteps]
 
+    # always in the JSON:
     positions = [[cell["pos"] for cell in frame] for frame in lineage]
     parents = [[cell["parent"] for cell in frame] for frame in lineage]
+
+    # optional attributes:
+    radius = [
+        [cell["radius"] if "radius" in cell else 1.0 for cell in frame]
+        for frame in lineage
+    ]
 
     # pad for inactive cells
     positions = [p + [[0, 0, 0]] * (max_num_cells - len(p)) for p in positions]
     parents = [p + [-1] * (max_num_cells - len(p)) for p in parents]
+    radius = [r + [1.0] * (max_num_cells - len(r)) for r in radius]
 
     # turn into jax arrays
     positions = jnp.array(positions, dtype=jnp.float32)
     parents = jnp.array(parents, dtype=jnp.int16)
+    radius = jnp.array(radius, dtype=jnp.float32)
 
     num_timesteps, num_cells = positions.shape[:2]
 
     return Cell(
         position=positions,
         parent=parents,
-        radius=jnp.ones((num_timesteps, num_cells), dtype=jnp.float32),
+        radius=radius,
         state=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
         secretion=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
         concentration=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
