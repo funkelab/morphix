@@ -6,7 +6,6 @@ from ..cell import Cell
 from .diffusion import DiffusionModel
 from .mechanics import MechanicsModel
 from .motility import MotilityModel
-from .react import ReactModel
 from .secretion import SecretionModel
 from .sensation import SensationModel
 from .split import SplitModel
@@ -33,11 +32,6 @@ class Model(eqx.Module):
         delta_t:
 
             Time between simulation steps. Affects the mechanical simulation.
-
-        react_model:
-
-            A model that maps a cell state in one timestep to the state in the
-            next timestep.
 
         motility_model:
 
@@ -67,7 +61,8 @@ class Model(eqx.Module):
 
         sensation_model:
 
-            A model that incorporates molecule concentrations into the cell state.
+            A model that updates the internal cell state given the previous
+            state and extracellular molecule concentrations.
 
         rl_discount_gamma:
 
@@ -105,7 +100,6 @@ class Model(eqx.Module):
     initial_cell_states: jax.Array
     initial_cell_positions: jax.Array
     # models
-    react_model: ReactModel
     motility_model: MotilityModel
     split_prob_model: SplitProbModel
     split_model: SplitModel
@@ -124,7 +118,6 @@ class Model(eqx.Module):
         cell_state_dims: int,
         num_molecules: int,
         delta_t: float,
-        react_model: ReactModel,
         motility_model: MotilityModel,
         split_prob_model: SplitProbModel,
         split_model: SplitModel,
@@ -150,7 +143,6 @@ class Model(eqx.Module):
 
         # sub-models
 
-        self.react_model = react_model
         self.motility_model = motility_model
         self.split_prob_model = split_prob_model
         self.split_model = split_model

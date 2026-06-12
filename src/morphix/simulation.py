@@ -98,9 +98,6 @@ def interact(cells: Cell, model: Model, extended_attributes: bool) -> Cell:
     # diffuse molecules
     cells = model.diffusion_model(cells)
 
-    # sense and interact with molecules
-    cells = model.sensation_model(cells)
-
     # mechanical update
     cells = model.mechanics_model(cells, extended_attributes)
 
@@ -113,8 +110,8 @@ def react(
     key,
     extended_attributes: bool = False,
 ) -> Cell:
-    # update cell state
-    cells = model.react_model(cells, extended_attributes)
+    # sense and interact with molecules
+    cells = model.sensation_model(cells)
 
     # calculate motility forces
     cells = model.motility_model(cells, extended_attributes)
