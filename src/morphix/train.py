@@ -130,17 +130,29 @@ def train_step(
     def batch_loss_grad(params, static, key):
         keys = jax.random.split(key, batch_size)
         model = eqx.combine(params, static)
-        loss, batch_log = jax.vmap(
-            lambda k: simulation_loss(model, loss_function, num_timesteps, k, debug)
-        )(keys)
-        return loss.mean(), batch_log
+        if debug:
+            loss, batch_log, trajectories = jax.vmap(
+                lambda k: simulation_loss(model, loss_function, num_timesteps, k, debug)
+            )(keys)
+            return loss.mean(), (batch_log, trajectories)
+        else:
+            loss, batch_log = jax.vmap(
+                lambda k: simulation_loss(model, loss_function, num_timesteps, k, debug)
+            )(keys)
+            return loss.mean(), batch_log
 
-    (loss, batch_log), grad = batch_loss_grad(params, static, key)
+    if debug:
+        (loss, (batch_log, trajectories)), grad = batch_loss_grad(params, static, key)
+    else:
+        (loss, batch_log), grad = batch_loss_grad(params, static, key)
 
     updates, opt_state = optimizer.update(grad, opt_state, params)
     params = optax.apply_updates(params, updates)
 
-    return loss, params, opt_state, batch_log
+    if debug:
+        return loss, params, opt_state, batch_log, trajectories
+    else:
+        return loss, params, opt_state, batch_log
 
 
 def simulation_loss(
@@ -161,7 +173,11 @@ def simulation_loss(
         model.rl_discount_gamma,
         model.entropy_regularizer,
         model.direct_loss_weight,
+        debug=debug,
     )
+
+    if debug:
+        return loss, batch_log, trajectory
 
     return loss, batch_log
 
@@ -172,6 +188,7 @@ def trajectory_loss(
     rl_discount_gamma,
     entropy_regularizer,
     direct_loss_weight,
+    debug: bool = False,
 ) -> tuple[jax.Array, BatchLog]:
     """Compute the loss for an entire trajectory."""
     # compute user-provided losses
@@ -183,6 +200,7 @@ def trajectory_loss(
         raw_losses,
         gamma=rl_discount_gamma,
         entropy_regularizer=entropy_regularizer,
+        debug=debug,
     )
 
     # and add those to the raw losses
