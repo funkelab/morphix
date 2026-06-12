@@ -5,7 +5,13 @@ import PyQt5.QtWidgets
 from .lineage_viewer import LineageViewer
 
 
-def show_lineage(lineage, delta_t=1.0, inactive_cell_opacity=0.0, target=None):
+def show_lineage(
+    lineage,
+    delta_t=1.0,
+    inactive_cell_opacity=0.0,
+    target=None,
+    cell_state_colors="umap",
+):
     """Show a lineage in the lineage viewer."""
     app = PyQt5.QtWidgets.QApplication(sys.argv)
     win = LineageViewer(
@@ -13,6 +19,7 @@ def show_lineage(lineage, delta_t=1.0, inactive_cell_opacity=0.0, target=None):
         delta_t,
         inactive_cell_opacity=inactive_cell_opacity,
         target=target,
+        cell_state_colors=cell_state_colors,
     )
     win.setWindowTitle("morphix lineage viewer")
     win.resize(1200, 800)

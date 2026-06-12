@@ -1,8 +1,10 @@
 from datetime import datetime
 
+import jax.numpy as jnp
 import numpy as np
 import pygfx as gfx
 import pylinalg as la  # pylinalg is a pygfx dependency
+import umap
 from PIL import Image
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (
@@ -41,6 +43,13 @@ class LineageViewer(QWidget):
 
             An optional target lineage to compare against.
 
+        cell_state_colors:
+
+            How to color cells by their state. Possible values are "direct"
+            (which uses the first three components of the cell state
+            directly) and "umap" (which projects the cell state to 3D
+            dimensions).
+
         parent:
 
             QWidget parent.
@@ -52,6 +61,7 @@ class LineageViewer(QWidget):
         delta_t: float,
         inactive_cell_opacity: float = 0.0,
         target: Cell | None = None,
+        cell_state_colors: str = "umap",
         parent=None,
     ):
         super().__init__(parent)
@@ -112,7 +122,41 @@ class LineageViewer(QWidget):
         self.set_controller("fly")
 
         self.scenes = []
-        for lineage in self.lineages:
+
+        if cell_state_colors == "umap":
+            state_color_umap = umap.UMAP(
+                n_components=3,
+                random_state=1912,
+            ).fit(
+                jnp.concatenate(
+                    [
+                        lineage.state.reshape(-1, self.lineages[0].state.shape[-1])
+                        for lineage in self.lineages
+                    ]
+                )
+            )
+
+            def state_to_3d(s):
+                return state_color_umap.transform(s)
+        else:
+
+            def state_to_3d(s):
+                return s[:, :3]
+
+        colors = jnp.concatenate(
+            [
+                state_to_3d(lineage.state.reshape(-1, self.lineages[0].state.shape[-1]))
+                for lineage in self.lineages
+            ]
+        )
+        colors_min = colors.min(axis=0)
+        colors_max = colors.max(axis=0)
+
+        def state_color_fn(s):
+            colors = state_to_3d(s)
+            return (colors - colors_min) / (colors_max - colors_min)
+
+        for i, lineage in enumerate(self.lineages):
             try:
                 self.scenes.append(
                     Scene(
@@ -121,6 +165,8 @@ class LineageViewer(QWidget):
                         inactive_cell_opacity=inactive_cell_opacity,
                         grid_y=-5.0,
                         target=target,
+                        state_color_fn=state_color_fn,
+                        label=f"iteration {i * 1000}",
                     )
                 )
             except ValueError as e:

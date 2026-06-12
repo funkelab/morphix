@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import numpy as np
 import pygfx as gfx
 import spatial_graph as sg
@@ -35,6 +37,8 @@ class Scene(gfx.Scene):
         inactive_cell_opacity: float = 0.0,
         grid_y: float | None = None,
         target: Cell | None = None,
+        state_color_fn: Callable | None = None,
+        label: str | None = None,
     ):
         super().__init__()
 
@@ -48,7 +52,12 @@ class Scene(gfx.Scene):
         self.delta_t = delta_t
         self.bb_min, self.bb_max = self._compute_bounding_box()
 
-        self.colors = states_to_rgb(np.array(lineage.state), mode="umap")
+        if state_color_fn is None:
+            # default: use UMAP projection for state colors
+            def state_color_fn(s):
+                return states_to_rgb(np.array(s))
+
+        self.colors = state_color_fn(lineage.state.reshape(-1, lineage.state.shape[-1]))
         self.bg_dark = (0, 0, 0)
         self.bg_light = (1, 1, 1)
         self.highlight_color = (1, 0.3, 0.8)
@@ -61,6 +70,10 @@ class Scene(gfx.Scene):
             assert self.target.num_timesteps == self.lineage.num_timesteps, (
                 "target must have the same number of timesteps as the given lineage"
             )
+            target_center = self.target.position.reshape(-1, 3).mean(axis=0)
+            target_text = gfx.Text(text="target", screen_space=True, font_size=20)
+            target_text.local.position = (0.0, 5.0, target_center[2])
+            self.add(target_text)
 
         ######################
         # add scene elements #
@@ -97,6 +110,10 @@ class Scene(gfx.Scene):
         self.add(gfx.AmbientLight(intensity=1.0))
         self.add(light)
         self.add(self.objects)
+        if label is not None:
+            text = gfx.Text(text=label, screen_space=True, font_size=20)
+            text.local.position = (0.0, 5.0, 0.0)
+            self.add(text)
 
         self.sphere = gfx.sphere_geometry(
             radius=1,
