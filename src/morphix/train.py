@@ -161,7 +161,7 @@ def simulation_loss(
     num_timesteps: int,
     key,
     debug: bool = False,
-) -> tuple[jax.Array, BatchLog]:
+) -> tuple[jax.Array, BatchLog] | tuple[jax.Array, BatchLog, Cell]:
     """Run the simulation and compute the loss for the given loss function."""
     # run the simulation
     trajectory = simulate(model, num_timesteps, key, debug)
