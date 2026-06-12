@@ -39,6 +39,13 @@ def load_lineage_json(filename, max_num_cells, num_timesteps):
         for frame in lineage
     ]
 
+    num_cells = max([len(ps) for ps in positions])
+    if num_cells > max_num_cells:
+        raise RuntimeError(
+            f"lineage JSON contains {num_cells} cells, "
+            f"but max_num_cells is {max_num_cells}"
+        )
+
     # pad for inactive cells
     positions = [p + [[0, 0, 0]] * (max_num_cells - len(p)) for p in positions]
     parents = [p + [-1] * (max_num_cells - len(p)) for p in parents]
