@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from ..cell import Cell
 
 
-class SensationModel(eqx.Module):
+class ReactionModel(eqx.Module):
     layers: tuple
 
     def __init__(self, cell_state_dims, num_molecules, hidden_dims, key):

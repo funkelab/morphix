@@ -6,8 +6,8 @@ from ..cell import Cell
 from .diffusion import DiffusionModel
 from .mechanics import MechanicsModel
 from .motility import MotilityModel
+from .reaction import ReactionModel
 from .secretion import SecretionModel
-from .sensation import SensationModel
 from .split import SplitModel
 from .split_prob import SplitProbModel
 
@@ -59,7 +59,7 @@ class Model(eqx.Module):
 
             A model to compute how molecules diffuse in space.
 
-        sensation_model:
+        reaction_model:
 
             A model that updates the internal cell state given the previous
             state and extracellular molecule concentrations.
@@ -106,7 +106,7 @@ class Model(eqx.Module):
     mechanics_model: MechanicsModel
     secretion_model: SecretionModel
     diffusion_model: DiffusionModel
-    sensation_model: SensationModel
+    reaction_model: ReactionModel
     # learning parameters
     rl_discount_gamma: float
     entropy_regularizer: float
@@ -124,7 +124,7 @@ class Model(eqx.Module):
         mechanics_model: MechanicsModel,
         secretion_model: SecretionModel,
         diffusion_model: DiffusionModel,
-        sensation_model: SensationModel,
+        reaction_model: ReactionModel,
         rl_discount_gamma: float,
         entropy_regularizer: float,
         direct_loss_weight: float,
@@ -149,7 +149,7 @@ class Model(eqx.Module):
         self.mechanics_model = mechanics_model
         self.secretion_model = secretion_model
         self.diffusion_model = diffusion_model
-        self.sensation_model = sensation_model
+        self.reaction_model = reaction_model
 
         # initial state
 

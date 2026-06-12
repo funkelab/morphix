@@ -5,8 +5,8 @@ from .diffusion import DiffusionModel
 from .mechanics import MechanicsModel
 from .model import Model
 from .motility import MotilityModel
+from .reaction import ReactionModel
 from .secretion import SecretionModel
-from .sensation import SensationModel
 from .split import SplitModel
 from .split_prob import SplitProbModel
 
@@ -56,7 +56,7 @@ def create_model(
         diffusion_coefs=jnp.ones(num_molecules),
         degradation_rates=jnp.ones(num_molecules),
     )
-    sensation_model = SensationModel(
+    reaction_model = ReactionModel(
         cell_state_dims, num_molecules, hidden_dims=cell_state_dims * 2, key=key5
     )
 
@@ -71,7 +71,7 @@ def create_model(
         mechanics_model=mechanics_model,
         secretion_model=secretion_model,
         diffusion_model=diffusion_model,
-        sensation_model=sensation_model,
+        reaction_model=reaction_model,
         rl_discount_gamma=rl_discount_gamma,
         entropy_regularizer=entropy_regularizer,
         direct_loss_weight=direct_loss_weight,

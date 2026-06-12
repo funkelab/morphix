@@ -111,7 +111,7 @@ def react(
     extended_attributes: bool = False,
 ) -> Cell:
     # sense and interact with molecules
-    cells = model.sensation_model(cells)
+    cells = model.reaction_model(cells)
 
     # calculate motility forces
     cells = model.motility_model(cells, extended_attributes)
