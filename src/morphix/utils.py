@@ -89,8 +89,8 @@ def load_model(filename):
 def print_color_values(
     prefix,
     values,
-    min=0.0,
-    max=1.0,
+    min_value=0.0,
+    max_value=1.0,
     max_elements=None,
     from_color=(100, 100, 100),
     to_color=(200, 200, 200),
@@ -108,14 +108,17 @@ def print_color_values(
     if max_elements and len(values) > max_elements:
         truncated = True
         values = values[:max_elements]
-    if max - min < 1e-4:
-        max = min + 1.0
+    if max_value - min_value < 1e-4:
+        max_value = min_value + 1.0
     rprint(prefix, end="")
     if is_array:
         print("[", end="")
 
     def color(value):
-        v = (value - min) / (max - min)
+        if jnp.isnan(value):
+            v = 0
+        else:
+            v = (value - min_value) / (max_value - min_value)
         r = int(v * to_color[0] + (1.0 - v) * from_color[0])
         g = int(v * to_color[1] + (1.0 - v) * from_color[1])
         b = int(v * to_color[2] + (1.0 - v) * from_color[2])
@@ -130,6 +133,13 @@ def print_color_values(
         if truncated:
             print(" ...", end="")
         print("]", end="")
+        if truncated:
+            v_min = min(values)
+            v_max = max(values)
+            rprint(
+                " min/max = "
+                f"[{color(v_min)}]{v_min:.2f}[/],[{color(v_max)}]{v_max:.2f}[/]"
+            )
     print()
 
 
@@ -157,8 +167,8 @@ def print_cells(cells: Cell, i=None, limit=None):
                 print_color_values(
                     f"Cell{cell_id} at ",
                     cell.position,
-                    min=min_pos,
-                    max=max_pos,
+                    min_value=min_pos,
+                    max_value=max_pos,
                 )
                 print_color_values(
                     "\tradius     : ",
@@ -167,32 +177,32 @@ def print_cells(cells: Cell, i=None, limit=None):
                 print_color_values(
                     "\tmot. force : ",
                     cell.motility_force,
-                    min=-1.0,
-                    max=1.0,
+                    min_value=-1.0,
+                    max_value=1.0,
                 )
                 print_color_values(
                     "\tmec. force : ",
                     cell.mechanical_force,
-                    min=-1.0,
-                    max=1.0,
+                    min_value=-1.0,
+                    max_value=1.0,
                 )
                 print_color_values(
                     "\tvol ratio  : ",
                     cell.volume_ratio,
-                    min=-1.0,
-                    max=1.0,
+                    min_value=-1.0,
+                    max_value=1.0,
                 )
                 print_color_values(
                     "\tdiv plane  : ",
                     cell.division_plane,
-                    min=-1.0,
-                    max=1.0,
+                    min_value=-1.0,
+                    max_value=1.0,
                 )
                 print_color_values(
                     "\tstate      : ",
                     cell.state,
-                    min=min_state,
-                    max=max_state,
+                    min_value=min_state,
+                    max_value=max_state,
                     max_elements=5,
                     from_color=(69, 125, 255),
                     to_color=(23, 200, 41),
@@ -200,8 +210,8 @@ def print_cells(cells: Cell, i=None, limit=None):
                 print_color_values(
                     "\tsecretion  : ",
                     cell.secretion,
-                    min=min_sec,
-                    max=max_sec,
+                    min_value=min_sec,
+                    max_value=max_sec,
                     max_elements=5,
                     from_color=(131, 23, 41),
                     to_color=(255, 69, 125),
