@@ -6,6 +6,7 @@ from .train import train_step
 from .utils import (
     load_lineage,
     load_model,
+    print_cells,
     print_simulation,
     save_lineage,
     save_model,
@@ -17,6 +18,7 @@ __all__ = [
     "load_lineage",
     "load_model",
     "losses",
+    "print_cells",
     "print_simulation",
     "save_lineage",
     "save_model",
