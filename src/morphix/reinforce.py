@@ -2,7 +2,9 @@ import jax
 import jax.numpy as jnp
 
 
-def reinforcement_losses(cells, lineage_losses, gamma, entropy_regularizer):
+def reinforcement_losses(
+    cells, lineage_losses, gamma, entropy_regularizer, debug=False
+):
     """Compute reinforcement losses given (non-differentiable) lineage losses."""
     # compute log probabilities of each action taken and negative entropy of
     # distribution
@@ -16,6 +18,13 @@ def reinforcement_losses(cells, lineage_losses, gamma, entropy_regularizer):
     log_p_action_1 = jnp.log(p_action_1)
     log_p_action = log_p_action_1 * cells.split + log_p_action_0 * (1 - cells.split)
     neg_entropy = (p_action_0 * log_p_action_0 + p_action_1 * log_p_action_1).sum()
+
+    if debug:
+        jax.debug.print("reinforcement_losses, p_split:\n{}", cells.p_split)
+        jax.debug.print("reinforcement_losses, p_action_0:\n{}", p_action_0)
+        jax.debug.print("reinforcement_losses, p_action_1:\n{}", p_action_1)
+        jax.debug.print("reinforcement_losses, log_p_action: {}", log_p_action)
+        jax.debug.print("reinforcement_losses, neg_entropy: {}", neg_entropy)
 
     # compute "losses-to-go" for each timestep, i.e., sum of future losses
     #
