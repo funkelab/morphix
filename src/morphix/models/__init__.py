@@ -24,6 +24,7 @@ def create_model(
     entropy_regularizer=0.0,
     direct_loss_weight=0.1,
     initial_cell_positions=None,
+    initial_cell_radius=1.0,
 ):
     key1, key2, key3, key4, key5, key6 = jax.random.split(key, 6)
 
@@ -77,5 +78,6 @@ def create_model(
         direct_loss_weight=direct_loss_weight,
         key=key6,
         initial_cell_positions=initial_cell_positions,
+        initial_cell_radius=initial_cell_radius,
     )
     return model

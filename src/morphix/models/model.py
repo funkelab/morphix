@@ -89,6 +89,10 @@ class Model(eqx.Module):
             An optional array of shape `(n, d)` of the initial positions of `n`
             cells. If not given, the model will start with a single cell at
             position `[0.0, 0.0, 0.0]`.
+
+        initial_cell_radius:
+
+            The radius of the initial cells. This is a learnable parameter.
     """
 
     # simulation parameters
@@ -99,6 +103,7 @@ class Model(eqx.Module):
     num_initial_cells: int
     initial_cell_states: jax.Array
     initial_cell_positions: jax.Array
+    initial_cell_radius: jax.Array
     # models
     motility_model: MotilityModel
     split_prob_model: SplitProbModel
@@ -130,6 +135,7 @@ class Model(eqx.Module):
         direct_loss_weight: float,
         key: jax.Array,
         initial_cell_positions: jax.Array | None = None,
+        initial_cell_radius: float = 1.0,
     ):
         # hyperparameters
 
@@ -159,6 +165,7 @@ class Model(eqx.Module):
         self.initial_cell_states = jax.random.uniform(
             key=key, shape=(max_num_cells, cell_state_dims)
         )
+        self.initial_cell_radius = jnp.array(initial_cell_radius, dtype=jnp.float32)
         self.initial_cell_positions = jnp.zeros(
             (self.max_num_cells, self.motility_model.spatial_dims),
             dtype=jnp.float32,
@@ -184,7 +191,8 @@ class Model(eqx.Module):
 
         cells = Cell(
             position=self.initial_cell_positions,
-            radius=jnp.ones((self.max_num_cells,), dtype=jnp.float32),
+            radius=self.initial_cell_radius
+            * jnp.ones((self.max_num_cells,), dtype=jnp.float32),
             state=self.initial_cell_states,
             secretion=jnp.zeros(
                 (self.max_num_cells, self.num_molecules), dtype=jnp.float32
