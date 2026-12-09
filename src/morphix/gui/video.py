@@ -119,35 +119,81 @@ def encode_video(filename, frames, rate):
 def training_progress_schedule(
     num_lineages: int,
     num_timesteps: int,
-    max_loops: int = 20,
+    num_frames: int,
     slow_factor: int = 3,
-) -> list[tuple[int, int]]:
-    """Compute which `(lineage, timestep)` to show in each frame of a video.
+    max_blur: int = 16,
+) -> list[list[tuple[int, int, float]]]:
+    """Compute what to show in each frame of a video of the training progress.
 
-    The video plays one lineage after the other, each from the first to the
-    last timestep. Every frame of the video is a frame of a lineage, the
-    video speeds up by skipping lineages instead of blending frames:
+    The video plays all lineages one after the other, each from the first to
+    the last timestep. The first and last lineage are played at normal speed
+    (each timestep is shown for `slow_factor` video frames). The lineages in
+    between are played faster, such that the video has around `num_frames`
+    frames in total. If more than one timestep falls into a video frame, the
+    frame is the average of those timesteps (motion blur).
 
-    * If there are more than `max_loops` lineages, only `max_loops` of them
-      are shown. The first and last lineages are always shown, the selection
-      is dense at the beginning and end of training and sparse in between.
-    * The first and last lineage are played `slow_factor` times slower than
-      the lineages in the middle, with a gradual change in between.
+    Args:
+        num_lineages:
+
+            The number of lineages.
+
+        num_timesteps:
+
+            The number of timesteps per lineage.
+
+        num_frames:
+
+            The desired length of the video in frames. The video will be
+            longer if this can not be reached with `max_blur`, and shorter if
+            all lineages can be shown at normal speed in less frames.
+
+        slow_factor:
+
+            For how many video frames to show each timestep of the first and
+            last lineage.
+
+        max_blur:
+
+            The maximum number of timesteps to average in a video frame.
+
+    Returns:
+        For each video frame a list of `(lineage, timestep, weight)`. The
+        weights of a frame sum to one.
     """
-    if num_lineages <= max_loops:
-        lineages = np.arange(num_lineages)
+    # for how many video frames to show a timestep of each lineage: w is 1 for
+    # the first and last lineage and decreases to 0 over the next few lineages
+    distance_to_end = np.minimum(np.arange(num_lineages), np.arange(num_lineages)[::-1])
+    ramp = min(max(1, round(0.15 * num_lineages)), 4)
+    w = np.clip(1.0 - distance_to_end / ramp, 0.0, 1.0) ** 2
+    if (1.0 - w).sum() > 0:
+        fast = (num_frames / num_timesteps - slow_factor * w.sum()) / (1.0 - w).sum()
+        fast = float(np.clip(fast, 1.0 / max_blur, slow_factor))
     else:
-        # smoothstep: slow at both ends, fast in the middle
-        u = np.linspace(0.0, 1.0, max_loops)
-        lineages = np.round((num_lineages - 1) * (3 * u**2 - 2 * u**3))
-        lineages = np.unique(lineages.astype(np.int32))
+        fast = slow_factor
+    durations = fast + (slow_factor - fast) * w
+    # no blending of consecutive timesteps unless we have to
+    durations = np.where(durations >= 1.0, np.round(durations), durations)
+
+    # start and end of each timestep of each lineage in video time
+    ends = np.cumsum(np.repeat(durations, num_timesteps))
+    starts = ends - np.repeat(durations, num_timesteps)
 
     schedule = []
-    for i, lineage in enumerate(lineages):
-        distance_to_end = min(i, len(lineages) - 1 - i)
-        repeats = max(1, slow_factor - distance_to_end)
-        for t in range(num_timesteps):
-            schedule += [(int(lineage), t)] * repeats
+    for frame in range(round(ends[-1])):
+        first = np.searchsorted(ends, frame, side="right")
+        last = min(np.searchsorted(starts, frame + 1, side="left"), len(ends))
+        indices = np.arange(first, last)
+        overlap = np.minimum(ends[indices], frame + 1) - np.maximum(
+            starts[indices], frame
+        )
+        keep = overlap > 1e-6
+        indices, overlap = indices[keep], overlap[keep]
+        schedule.append(
+            [
+                (int(i // num_timesteps), int(i % num_timesteps), float(o))
+                for i, o in zip(indices, overlap / overlap.sum(), strict=True)
+            ]
+        )
 
     return schedule
 

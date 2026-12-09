@@ -377,11 +377,15 @@ class LineageViewer(QWidget):
         image = Image.fromarray(self.renderer.snapshot())
         image.save(f"screenshot_{self.timestamp()}.png")
 
-    def create_video(self, filename=None, fps=30.0, max_loops=20, slow_factor=3):
+    def create_video(
+        self, filename=None, fps=30.0, duration=30.0, slow_factor=3, max_blur=16
+    ):
         """Render a video of the training progress with the current camera.
 
-        Plays one lineage after the other (see `training_progress_schedule`
-        for which ones and how fast) and holds the final frame for a second.
+        Plays all lineages one after the other and holds the final frame for
+        a second. The first and last lineage are played at normal speed, the
+        ones in between faster and with motion blur (see
+        `training_progress_schedule`).
 
         Args:
             filename:
@@ -393,32 +397,58 @@ class LineageViewer(QWidget):
 
                 Frames per second of the video.
 
-            max_loops:
+            duration:
 
-                The maximum number of lineages to show. If there are more
-                lineages, lineages in the middle of training are skipped.
+                The desired length of the video in seconds. Determines how
+                much the lineages in the middle of training are sped up.
 
             slow_factor:
 
-                How many times slower to play the first and last lineage.
+                For how many frames to show each timestep of the first and
+                last lineage.
+
+            max_blur:
+
+                The maximum number of timesteps to average in a frame. With
+                many lineages, the video gets longer than `duration`.
         """
         if filename is None:
             filename = f"training_{self.timestamp()}.mp4"
         schedule = training_progress_schedule(
-            len(self.scenes), self.n_timesteps, max_loops, slow_factor
+            len(self.scenes),
+            self.n_timesteps,
+            round(duration * fps),
+            slow_factor,
+            max_blur,
         )
+
+        def render(lineage, t):
+            if lineage != self.current_lineage:
+                # meshes of this lineage are not needed anymore
+                self.active_scene.clear_cache()
+            self.lineage_slider.setValue(lineage)
+            self.t_slider.setValue(t)
+            self.render()
+            return np.asarray(self.renderer.snapshot())[..., :3]
 
         print(f"rendering video to {filename}...")
         frame = None
-        previous = None
+        # the most recently rendered image is often needed in the next frame
+        rendered = (None, None)
         with VideoWriter(filename, fps) as writer:
-            for lineage, t in tqdm(schedule):
-                if (lineage, t) != previous:
-                    self.lineage_slider.setValue(lineage)
-                    self.t_slider.setValue(t)
-                    self.render()
-                    frame = np.asarray(self.renderer.snapshot())
-                    previous = (lineage, t)
+            for parts in tqdm(schedule):
+                blend = None
+                for lineage, t, weight in parts:
+                    if rendered[0] != (lineage, t):
+                        rendered = ((lineage, t), render(lineage, t))
+                    if len(parts) == 1:
+                        frame = rendered[1]
+                    elif blend is None:
+                        blend = weight * rendered[1].astype(np.float32)
+                    else:
+                        blend += weight * rendered[1]
+                if blend is not None:
+                    frame = np.round(blend).astype(np.uint8)
                 writer.write(frame)
             # hold the final frame
             writer.write(frame, repeats=round(fps))

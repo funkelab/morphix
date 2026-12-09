@@ -45,8 +45,9 @@ def create_video(
     lineage_labels=None,
     size=(1920, 1080),
     fps=30.0,
-    max_loops=20,
+    duration=30.0,
     slow_factor=3,
+    max_blur=16,
 ):
     """Render a video of the training progress without showing the viewer.
 
@@ -91,14 +92,20 @@ def create_video(
 
             Frames per second of the video.
 
-        max_loops:
+        duration:
 
-            The maximum number of lineages to show. If there are more
-            lineages, lineages in the middle of training are skipped.
+            The desired length of the video in seconds. Determines how much
+            the lineages in the middle of training are sped up.
 
         slow_factor:
 
-            How many times slower to play the first and last lineage.
+            For how many frames to show each timestep of the first and last
+            lineage.
+
+        max_blur:
+
+            The maximum number of timesteps to average in a frame. With many
+            lineages, the video gets longer than `duration`.
     """
     app = PyQt5.QtWidgets.QApplication.instance() or PyQt5.QtWidgets.QApplication(
         sys.argv
@@ -124,5 +131,11 @@ def create_video(
     )
     app.processEvents()
     win.renderer.pixel_ratio = 1.0
-    win.create_video(filename, fps=fps, max_loops=max_loops, slow_factor=slow_factor)
+    win.create_video(
+        filename,
+        fps=fps,
+        duration=duration,
+        slow_factor=slow_factor,
+        max_blur=max_blur,
+    )
     win.close()

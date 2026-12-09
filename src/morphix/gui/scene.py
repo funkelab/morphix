@@ -188,6 +188,12 @@ class Scene(gfx.Scene):
         self.hover_distances = distances[in_timestep]
         self._update_objects()
 
+    def clear_cache(self):
+        """Free the objects that were created for time steps shown so far."""
+        self.cached_cells.clear()
+        self.cached_secretions.clear()
+        self.cached_highlights.clear()
+
     def set_show_secretions(self, show: bool):
         self.show_secretions = show
         self._update_objects()
