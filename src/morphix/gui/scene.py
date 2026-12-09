@@ -51,7 +51,9 @@ class Scene(gfx.Scene):
         show_secretions:
 
             Whether to show the secretion of molecules as blobs around the
-            cells.
+            cells. The size of a blob is proportional to the amount secreted.
+            Sizes are scaled such that the largest secretion in the lineage
+            is shown as a blob of 1.5 times the radius of the largest cell.
 
         cell_opacity:
 
@@ -91,6 +93,13 @@ class Scene(gfx.Scene):
         self.inactive_cell_opacity = inactive_cell_opacity
         self.cell_opacity = cell_opacity
         self.show_secretions = show_secretions
+        # factor to get from secretion values to blob sizes
+        active = np.asarray(lineage.active)
+        max_secretion = float(np.asarray(lineage.secretion)[active].max(initial=0.0))
+        max_radius = float(np.asarray(lineage.radius)[active].max(initial=1.0))
+        self.secretion_scale = (
+            1.5 * max_radius / max_secretion if max_secretion > 0 else 1.0
+        )
         self.delta_t = delta_t
         self.mesher = MorphologyMesher(mesh_subdivisions)
         self.bb_min, self.bb_max = self._compute_bounding_box()
@@ -186,6 +195,12 @@ class Scene(gfx.Scene):
         self.hover_nodes = nodes[in_timestep]
         self.hover_distances = distances[in_timestep]
         self._update_objects()
+
+    def clear_cache(self):
+        """Free the objects that were created for time steps shown so far."""
+        self.cached_cells.clear()
+        self.cached_secretions.clear()
+        self.cached_highlights.clear()
 
     def set_show_secretions(self, show: bool):
         self.show_secretions = show
@@ -442,7 +457,7 @@ class Scene(gfx.Scene):
             geometry = gfx.geometries.Geometry(
                 colors=self.molecule_colors,
                 positions=np.array([position[i]] * self.num_molecules),
-                sizes=np.array(secretion[i]),
+                sizes=np.array(secretion[i]) * self.secretion_scale,
             )
             blobs = gfx.objects.Points(geometry, material)
             all_blobs.append(blobs)
