@@ -41,7 +41,7 @@ def create_video(
     target=None,
     target_radius_scale=1.0,
     cell_state_colors="umap",
-    show_secretions=False,
+    show_secretions=True,
     lineage_labels=None,
     size=(1920, 1080),
     fps=30.0,

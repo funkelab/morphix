@@ -50,7 +50,9 @@ class Scene(gfx.Scene):
         show_secretions:
 
             Whether to show the secretion of molecules as blobs around the
-            cells.
+            cells. The size of a blob is proportional to the amount secreted.
+            Sizes are scaled such that the largest secretion in the lineage
+            is shown as a blob of 1.5 times the radius of the largest cell.
     """
 
     def __init__(
@@ -78,6 +80,13 @@ class Scene(gfx.Scene):
         self.graph = self._create_lineage_graph(lineage)
         self.inactive_cell_opacity = inactive_cell_opacity
         self.show_secretions = show_secretions
+        # factor to get from secretion values to blob sizes
+        active = np.asarray(lineage.active)
+        max_secretion = float(np.asarray(lineage.secretion)[active].max(initial=0.0))
+        max_radius = float(np.asarray(lineage.radius)[active].max(initial=1.0))
+        self.secretion_scale = (
+            1.5 * max_radius / max_secretion if max_secretion > 0 else 1.0
+        )
         self.delta_t = delta_t
         self.bb_min, self.bb_max = self._compute_bounding_box()
 
@@ -427,7 +436,7 @@ class Scene(gfx.Scene):
             geometry = gfx.geometries.Geometry(
                 colors=self.molecule_colors,
                 positions=np.array([position[i]] * self.num_molecules),
-                sizes=np.array(secretion[i]),
+                sizes=np.array(secretion[i]) * self.secretion_scale,
             )
             blobs = gfx.objects.Points(geometry, material)
             all_blobs.append(blobs)
