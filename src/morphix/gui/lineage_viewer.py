@@ -57,6 +57,11 @@ class LineageViewer(QWidget):
             directly) and "umap" (which projects the cell state to 3D
             dimensions).
 
+        show_secretions:
+
+            Whether to show the secretion of molecules as blobs around the
+            cells. Can be toggled with the "m" key.
+
         parent:
 
             QWidget parent.
@@ -70,6 +75,7 @@ class LineageViewer(QWidget):
         target: Cell | None = None,
         target_radius_scale: float = 1.0,
         cell_state_colors: str = "umap",
+        show_secretions: bool = True,
         parent=None,
     ):
         super().__init__(parent)
@@ -81,6 +87,7 @@ class LineageViewer(QWidget):
         self.current_lineage = 0
         self.playing = False
         self.dark_bg = True
+        self.show_secretions = show_secretions
 
         layout = QVBoxLayout()
         self.setLayout(layout)
@@ -187,6 +194,7 @@ class LineageViewer(QWidget):
                         inactive_cell_opacity=inactive_cell_opacity,
                         grid_y=-5.0,
                         state_color_fn=state_color_fn,
+                        show_secretions=show_secretions,
                         label=f"iteration {i * 1000}",
                     )
                 )
@@ -242,6 +250,8 @@ class LineageViewer(QWidget):
             self.advance_lineage(1)
         elif event["key"] == "b":
             self.toggle_bg()
+        elif event["key"] == "m":
+            self.toggle_secretions()
         elif event["key"] == "p":
             self.take_screenshot()
         elif event["key"] == "v":
@@ -337,6 +347,12 @@ class LineageViewer(QWidget):
         for scene in [*self.scenes, self.target_scene]:
             if scene is not None:
                 scene.toggle_bg()
+        self.canvas.update()
+
+    def toggle_secretions(self):
+        self.show_secretions = not self.show_secretions
+        for scene in self.scenes:
+            scene.set_show_secretions(self.show_secretions)
         self.canvas.update()
 
     def take_screenshot(self, filename="screenshot.png"):

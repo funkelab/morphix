@@ -46,6 +46,11 @@ class Scene(gfx.Scene):
         label:
 
             A text to show above the cells.
+
+        show_secretions:
+
+            Whether to show the secretion of molecules as blobs around the
+            cells.
     """
 
     def __init__(
@@ -58,6 +63,7 @@ class Scene(gfx.Scene):
         color: tuple[float, float, float] | None = None,
         radius_scale: float = 1.0,
         label: str | None = None,
+        show_secretions: bool = True,
     ):
         super().__init__()
 
@@ -71,6 +77,7 @@ class Scene(gfx.Scene):
 
         self.graph = self._create_lineage_graph(lineage)
         self.inactive_cell_opacity = inactive_cell_opacity
+        self.show_secretions = show_secretions
         self.delta_t = delta_t
         self.bb_min, self.bb_max = self._compute_bounding_box()
 
@@ -172,6 +179,10 @@ class Scene(gfx.Scene):
         self.hover_distances = distances[in_timestep]
         self._update_objects()
 
+    def set_show_secretions(self, show: bool):
+        self.show_secretions = show
+        self._update_objects()
+
     def toggle_bg(self):
         self.dark_bg = not self.dark_bg
 
@@ -209,7 +220,8 @@ class Scene(gfx.Scene):
         self.objects.add(*self._get_cells())
         self.objects.add(*self._get_highlights())
         self.objects.add(*self._get_hovers())
-        self.objects.add(*self._get_secretions())
+        if self.show_secretions:
+            self.objects.add(*self._get_secretions())
 
     def _compute_bounding_box(self):
         active = self.lineage.active
