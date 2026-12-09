@@ -20,6 +20,7 @@ from tqdm import tqdm
 
 from ..cell import Cell
 from .scene import Scene
+from .video import VideoWriter, training_progress_schedule
 
 
 class LineageViewer(QWidget):
@@ -57,6 +58,11 @@ class LineageViewer(QWidget):
             directly) and "umap" (which projects the cell state to 3D
             dimensions).
 
+        lineage_labels:
+
+            A label to show for each lineage. Defaults to "iteration 0",
+            "iteration 1000", ...
+
         show_secretions:
 
             Whether to show the secretion of molecules as blobs around the
@@ -76,6 +82,7 @@ class LineageViewer(QWidget):
         target_radius_scale: float = 1.0,
         cell_state_colors: str = "umap",
         show_secretions: bool = True,
+        lineage_labels: list[str] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -111,7 +118,7 @@ class LineageViewer(QWidget):
         self.lineage_label = QLabel("lineage 0")
         self.lineage_slider = QSlider(Qt.Horizontal)
         self.lineage_slider.setMinimum(0)
-        self.lineage_slider.setMaximum(len(self.lineages))
+        self.lineage_slider.setMaximum(len(self.lineages) - 1)
         self.lineage_slider.setValue(0)
         self.lineage_slider.setSingleStep(1)
         self.lineage_slider.valueChanged.connect(self.on_lineage_slider_changed)
@@ -185,7 +192,10 @@ class LineageViewer(QWidget):
             colors = state_to_3d(s)
             return (colors - colors_min) / (colors_max - colors_min)
 
-        for i, lineage in enumerate(self.lineages):
+        if lineage_labels is None:
+            lineage_labels = [f"iteration {i * 1000}" for i in range(len(lineages))]
+
+        for lineage, label in zip(self.lineages, lineage_labels, strict=True):
             try:
                 self.scenes.append(
                     Scene(
@@ -195,7 +205,7 @@ class LineageViewer(QWidget):
                         grid_y=-5.0,
                         state_color_fn=state_color_fn,
                         show_secretions=show_secretions,
-                        label=f"iteration {i * 1000}",
+                        label=label,
                     )
                 )
             except ValueError as e:
@@ -325,7 +335,7 @@ class LineageViewer(QWidget):
         self.t_slider.setValue(t)
 
     def advance_lineage(self, delta=1):
-        lineage = (self.current_lineage + delta) % len(self.lineages)
+        lineage = (self.current_lineage + delta) % len(self.scenes)
         self.lineage_slider.setValue(lineage)
 
     @property
@@ -359,21 +369,51 @@ class LineageViewer(QWidget):
         image = Image.fromarray(self.renderer.snapshot())
         image.save(f"screenshot_{self.timestamp()}.png")
 
-    def create_video(self):
-        frames = []
-        filename = f"frames_{self.timestamp()}"
+    def create_video(self, filename=None, fps=30.0, max_loops=20, slow_factor=3):
+        """Render a video of the training progress with the current camera.
 
-        print("capturing frames...")
-        for lineage in tqdm(range(len(self.lineages))):
-            self.lineage_slider.setValue(lineage)
-            for t in tqdm(range(self.n_timesteps), leave=False):
-                self.t_slider.setValue(t)
-                self.render()
-                frame = Image.fromarray(self.renderer.snapshot())
-                frames.append(frame)
+        Plays one lineage after the other (see `training_progress_schedule`
+        for which ones and how fast) and holds the final frame for a second.
 
-        print(f"saving frames to {filename}...")
-        np.save(filename, np.array(frames))
+        Args:
+            filename:
+
+                The name of the video file. Defaults to
+                `training_<timestamp>.mp4`.
+
+            fps:
+
+                Frames per second of the video.
+
+            max_loops:
+
+                The maximum number of lineages to show. If there are more
+                lineages, lineages in the middle of training are skipped.
+
+            slow_factor:
+
+                How many times slower to play the first and last lineage.
+        """
+        if filename is None:
+            filename = f"training_{self.timestamp()}.mp4"
+        schedule = training_progress_schedule(
+            len(self.scenes), self.n_timesteps, max_loops, slow_factor
+        )
+
+        print(f"rendering video to {filename}...")
+        frame = None
+        previous = None
+        with VideoWriter(filename, fps) as writer:
+            for lineage, t in tqdm(schedule):
+                if (lineage, t) != previous:
+                    self.lineage_slider.setValue(lineage)
+                    self.t_slider.setValue(t)
+                    self.render()
+                    frame = np.asarray(self.renderer.snapshot())
+                    previous = (lineage, t)
+                writer.write(frame)
+            # hold the final frame
+            writer.write(frame, repeats=round(fps))
         print("...done.")
 
     def on_t_slider_changed(self, t):
@@ -390,7 +430,7 @@ class LineageViewer(QWidget):
         lineage = int(lineage)
         if lineage == self.current_lineage:
             return
-        if lineage >= len(self.lineages):
+        if lineage >= len(self.scenes):
             return
         self.current_lineage = lineage
         self.lineage_label.setText(f"lineage {self.current_lineage}")

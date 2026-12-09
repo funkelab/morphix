@@ -1,6 +1,6 @@
 from . import extras
-from .app import show_lineage
+from .app import create_video, show_lineage
 
 del extras
 
-__all__ = ["show_lineage"]
+__all__ = ["create_video", "show_lineage"]

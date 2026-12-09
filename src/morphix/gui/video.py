@@ -114,3 +114,85 @@ def compute_frame_durations(num_frames, rates: dict[int, float]) -> np.ndarray:
 
 def encode_video(filename, frames, rate):
     ffmpegio.video.write(filename, rate, frames, show_log=True, overwrite=True)
+
+
+def training_progress_schedule(
+    num_lineages: int,
+    num_timesteps: int,
+    max_loops: int = 20,
+    slow_factor: int = 3,
+) -> list[tuple[int, int]]:
+    """Compute which `(lineage, timestep)` to show in each frame of a video.
+
+    The video plays one lineage after the other, each from the first to the
+    last timestep. Every frame of the video is a frame of a lineage, the
+    video speeds up by skipping lineages instead of blending frames:
+
+    * If there are more than `max_loops` lineages, only `max_loops` of them
+      are shown. The first and last lineages are always shown, the selection
+      is dense at the beginning and end of training and sparse in between.
+    * The first and last lineage are played `slow_factor` times slower than
+      the lineages in the middle, with a gradual change in between.
+    """
+    if num_lineages <= max_loops:
+        lineages = np.arange(num_lineages)
+    else:
+        # smoothstep: slow at both ends, fast in the middle
+        u = np.linspace(0.0, 1.0, max_loops)
+        lineages = np.round((num_lineages - 1) * (3 * u**2 - 2 * u**3))
+        lineages = np.unique(lineages.astype(np.int32))
+
+    schedule = []
+    for i, lineage in enumerate(lineages):
+        distance_to_end = min(i, len(lineages) - 1 - i)
+        repeats = max(1, slow_factor - distance_to_end)
+        for t in range(num_timesteps):
+            schedule += [(int(lineage), t)] * repeats
+
+    return schedule
+
+
+class VideoWriter:
+    """Encode a video frame by frame, without keeping the frames in memory.
+
+    Args:
+        filename:
+
+            The name of the video file to create.
+
+        fps:
+
+            Frames per second.
+    """
+
+    def __init__(self, filename: str, fps: float = 30.0):
+        self.filename = filename
+        self.fps = fps
+        self.writer = None
+
+    def write(self, frame: np.ndarray, repeats: int = 1):
+        """Add a frame `(height, width, 3 or 4)` to the video."""
+        # drop alpha, most codecs need even dimensions
+        height, width = frame.shape[0] // 2 * 2, frame.shape[1] // 2 * 2
+        frame = np.ascontiguousarray(frame[:height, :width, :3])
+        if self.writer is None:
+            self.writer = ffmpegio.open(
+                self.filename,
+                "wv",
+                rate_in=self.fps,
+                pix_fmt="yuv420p",
+                overwrite=True,
+            )
+        for _ in range(repeats):
+            self.writer.write(frame)
+
+    def close(self):
+        if self.writer is not None:
+            self.writer.close()
+            self.writer = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
