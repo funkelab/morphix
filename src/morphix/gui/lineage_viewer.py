@@ -41,7 +41,9 @@ class LineageViewer(QWidget):
 
         target:
 
-            An optional target lineage to compare against.
+            An optional target lineage to compare against. If given, the
+            view is split: the lineage is shown on the left, the target on the
+            right. Both views share the same camera.
 
         target_radius_scale:
 
@@ -128,6 +130,20 @@ class LineageViewer(QWidget):
         self.set_controller("fly")
 
         self.scenes = []
+        self.target_scene = None
+        if target is not None:
+            assert target.num_timesteps == self.n_timesteps, (
+                "target must have the same number of timesteps as the given lineage"
+            )
+            self.target_scene = Scene(
+                target,
+                delta_t=delta_t,
+                grid_y=-5.0,
+                color=(0.5, 0.5, 0.5),
+                radius_scale=target_radius_scale,
+                label="target",
+            )
+            self.viewports = (gfx.Viewport(self.renderer), gfx.Viewport(self.renderer))
 
         if cell_state_colors == "umap":
             state_color_umap = umap.UMAP(
@@ -170,8 +186,6 @@ class LineageViewer(QWidget):
                         delta_t=delta_t,
                         inactive_cell_opacity=inactive_cell_opacity,
                         grid_y=-5.0,
-                        target=target,
-                        target_radius_scale=target_radius_scale,
                         state_color_fn=state_color_fn,
                         label=f"iteration {i * 1000}",
                     )
@@ -179,9 +193,22 @@ class LineageViewer(QWidget):
             except ValueError as e:
                 print(f"Skipping a lineage: {e}")
         self.active_scene = self.scenes[0]
-        self.canvas.request_draw(
-            lambda: self.renderer.render(self.active_scene, self.camera)
-        )
+        self.canvas.request_draw(self.render)
+
+    def render(self):
+        """Render the active lineage (and the target, if given)."""
+        if self.target_scene is None:
+            self.renderer.render(self.active_scene, self.camera)
+            return
+
+        # split view: lineage on the left, target on the right, same camera
+        width, height = self.renderer.logical_size
+        left, right = self.viewports
+        left.rect = (0, 0, width / 2, height)
+        right.rect = (width / 2, 0, width / 2, height)
+        left.render(self.active_scene, self.camera)
+        right.render(self.target_scene, self.camera)
+        self.renderer.flush()
 
     def set_controller(self, mode: str):
         if mode == "fly":
@@ -271,16 +298,25 @@ class LineageViewer(QWidget):
         lineage = (self.current_lineage + delta) % len(self.lineages)
         self.lineage_slider.setValue(lineage)
 
+    @property
+    def visible_scenes(self):
+        if self.target_scene is None:
+            return [self.active_scene]
+        return [self.active_scene, self.target_scene]
+
     def set_highlight(self, index=None):
         self.active_scene.set_highlight(index)
         self.canvas.update()
 
     def set_hover(self, origin, direction):
-        self.active_scene.set_hover(origin, direction)
+        for scene in self.visible_scenes:
+            scene.set_hover(origin, direction)
         self.canvas.update()
 
     def toggle_bg(self):
-        self.active_scene.toggle_bg()
+        for scene in [*self.scenes, self.target_scene]:
+            if scene is not None:
+                scene.toggle_bg()
         self.canvas.update()
 
     def take_screenshot(self, filename="screenshot.png"):
@@ -296,7 +332,7 @@ class LineageViewer(QWidget):
             self.lineage_slider.setValue(lineage)
             for t in tqdm(range(self.n_timesteps), leave=False):
                 self.t_slider.setValue(t)
-                self.renderer.render(self.active_scene, self.camera)
+                self.render()
                 frame = Image.fromarray(self.renderer.snapshot())
                 frames.append(frame)
 
@@ -310,7 +346,8 @@ class LineageViewer(QWidget):
             return
         self.current_t = t
         self.t_label.setText(f"t = {self.current_t} / {self.n_timesteps - 1}")
-        self.active_scene.set_timestep(self.current_t)
+        for scene in self.visible_scenes:
+            scene.set_timestep(self.current_t)
         self.canvas.update()
 
     def on_lineage_slider_changed(self, lineage):
@@ -327,6 +364,11 @@ class LineageViewer(QWidget):
 
     def get_mouse_ray(self, x, y):
         width, height = self.renderer.logical_size
+        if self.target_scene is not None:
+            # both views show the same, x is relative to the view under the
+            # pointer
+            width = width / 2
+            x = x % width
         ndc_x = (x / width) * 2.0 - 1.0
         ndc_y = -((y / height) * 2.0 - 1.0)
 

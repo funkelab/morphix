@@ -25,14 +25,27 @@ class Scene(gfx.Scene):
 
             Set to a value >0 to show inactive cells.
 
-        target:
+        grid_y:
 
-            An optional target lineage to compare against.
+            The height of the grid. Defaults to one unit below the cells.
 
-        target_radius_scale:
+        state_color_fn:
 
-            A factor to apply to the radii of the target cells. This affects
-            only the visualization.
+            A function to map cell states to RGB colors.
+
+        color:
+
+            If given, show all cells in this color instead of coloring them by
+            their state.
+
+        radius_scale:
+
+            A factor to apply to the radii of the cells. This affects only the
+            visualization.
+
+        label:
+
+            A text to show above the cells.
     """
 
     def __init__(
@@ -41,12 +54,15 @@ class Scene(gfx.Scene):
         delta_t: float = 1.0,
         inactive_cell_opacity: float = 0.0,
         grid_y: float | None = None,
-        target: Cell | None = None,
-        target_radius_scale: float = 1.0,
         state_color_fn: Callable | None = None,
+        color: tuple[float, float, float] | None = None,
+        radius_scale: float = 1.0,
         label: str | None = None,
     ):
         super().__init__()
+
+        if radius_scale != 1.0:
+            lineage = lineage.replace(radius=lineage.radius * radius_scale)
 
         self.lineage = lineage
         self.num_timesteps = lineage.parent.shape[0]
@@ -58,29 +74,25 @@ class Scene(gfx.Scene):
         self.delta_t = delta_t
         self.bb_min, self.bb_max = self._compute_bounding_box()
 
-        if state_color_fn is None:
-            # default: use UMAP projection for state colors
-            def state_color_fn(s):
-                return states_to_rgb(np.array(s))
+        if color is not None:
+            self.colors = np.tile(
+                np.array(color, dtype=np.float32),
+                (self.num_timesteps * self.max_num_cells, 1),
+            )
+        else:
+            if state_color_fn is None:
+                # default: use UMAP projection for state colors
+                def state_color_fn(s):
+                    return states_to_rgb(np.array(s))
 
-        self.colors = state_color_fn(lineage.state.reshape(-1, lineage.state.shape[-1]))
+            self.colors = state_color_fn(
+                lineage.state.reshape(-1, lineage.state.shape[-1])
+            )
         self.bg_dark = (0, 0, 0)
         self.bg_light = (1, 1, 1)
         self.highlight_color = (1, 0.3, 0.8)
         self.hover_color = (0.8, 0.7, 0.8)
         self.molecule_colors = random_colors(self.num_molecules)
-        self.target_color = (0.5, 0.5, 0.5)
-
-        self.target = target
-        self.target_radius_scale = target_radius_scale
-        if self.target is not None:
-            assert self.target.num_timesteps == self.lineage.num_timesteps, (
-                "target must have the same number of timesteps as the given lineage"
-            )
-            target_center = self.target.position.reshape(-1, 3).mean(axis=0)
-            target_text = gfx.Text(text="target", screen_space=True, font_size=20)
-            target_text.local.position = (0.0, 5.0, target_center[2])
-            self.add(target_text)
 
         ######################
         # add scene elements #
@@ -242,25 +254,6 @@ class Scene(gfx.Scene):
             mesh.local.scale = (s, s, s)
             mesh.render_order = 1 if active[i] else 2
             cell_meshes.append(mesh)
-
-        # draw target cells as well, if given
-        if self.target is not None:
-            for i in range(self.target.num_cells):
-                if not self.target.active[t, i]:
-                    continue
-                material = gfx.MeshPhongMaterial(
-                    color=self.target_color,
-                    opacity=0.8,
-                    alpha_mode="blend",
-                    shininess=100,
-                    side="front",
-                )
-                mesh = gfx.Mesh(self.sphere, material)
-                mesh.local.position = self.target.position[t, i]
-                s = float(self.target.radius[t, i]) * self.target_radius_scale
-                mesh.local.scale = (s, s, s)
-                mesh.render_order = 1
-                cell_meshes.append(mesh)
 
         # draw lines from each cell to its parent in previous timestep
         if t > 0:
