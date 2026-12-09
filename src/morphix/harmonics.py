@@ -40,8 +40,11 @@ def degree_of(morphology) -> int:
     return degree
 
 
-def _real_sph_harm(xp, directions, degree: int):
+def _real_sph_harm_list(xp, directions, degree: int) -> list:
     """Evaluate all real spherical harmonics, using array module `xp`.
+
+    Returns a list with one array (of the shape of `directions` without the
+    last dimension) per harmonic.
 
     The harmonics are evaluated as polynomials in the cartesian coordinates
     of `directions`, which avoids singularities at the poles and keeps them
@@ -87,7 +90,12 @@ def _real_sph_harm(xp, directions, degree: int):
             else:
                 harmonics.append(sqrt(2.0) * norm * q[(ell, am)] * sin_m[am])
 
-    return xp.stack(harmonics, axis=-1)
+    return harmonics
+
+
+def _real_sph_harm(xp, directions, degree: int):
+    """Evaluate all real spherical harmonics, stacked along the last axis."""
+    return xp.stack(_real_sph_harm_list(xp, directions, degree), axis=-1)
 
 
 def real_sph_harm(directions: jax.Array, degree: int) -> jax.Array:
@@ -204,8 +212,13 @@ def radial_extent(morphology: jax.Array, directions: jax.Array) -> jax.Array:
     `morphology` (shape `(..., n)`) and `directions` (shape `(..., 3)`) are
     matched one-to-one (with broadcasting of leading dimensions).
     """
-    harmonics = real_sph_harm(directions, degree_of(morphology))
-    return (morphology * harmonics).sum(-1)
+    harmonics = _real_sph_harm_list(jnp, directions, degree_of(morphology))
+    # accumulate term by term instead of stacking all harmonics, which needs
+    # much less memory (and time) for many directions
+    extent = morphology[..., 0] * harmonics[0]
+    for index in range(1, len(harmonics)):
+        extent = extent + morphology[..., index] * harmonics[index]
+    return extent
 
 
 def volume(morphology: jax.Array) -> jax.Array:

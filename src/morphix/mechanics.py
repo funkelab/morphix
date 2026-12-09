@@ -108,10 +108,8 @@ def surface_gaps(positions, morphologies, num_samples):
     if degree == 0:
         extents = radii[None, :, :1]
     else:
-        extents = jnp.einsum(
-            "ijkc,jc->ijk",
-            harmonics.real_sph_harm(offsets / distances[..., None], degree),
-            morphologies,
+        extents = harmonics.radial_extent(
+            morphologies[None, :, None, :], offsets / distances[..., None]
         )
 
     return distances - extents
