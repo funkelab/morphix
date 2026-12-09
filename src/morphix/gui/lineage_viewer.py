@@ -193,6 +193,7 @@ class LineageViewer(QWidget):
             except ValueError as e:
                 print(f"Skipping a lineage: {e}")
         self.active_scene = self.scenes[0]
+        self.reset_camera()
         self.canvas.request_draw(self.render)
 
     def render(self):
@@ -263,23 +264,42 @@ class LineageViewer(QWidget):
         self.set_hover(origin, direction)
 
     def reset_camera(self, margin=1.2):
-        """Position the camera such that all objects are visible."""
-        bb_min, bb_max = self.active_scene.bounding_box
-        center = (bb_min + bb_max) / 2.0
-        extent = bb_max - bb_min
-        radius = np.linalg.norm(extent) / 2.0 * margin
+        """Center the camera on the final cells, looking at their flat side.
 
-        if isinstance(self.camera, gfx.PerspectiveCamera):
-            # Compute distance from center based on FOV
-            fov = np.deg2rad(self.camera.fov)
-            distance = radius / np.sin(fov / 2.0)
-            self.camera.local.position = (center[0], center[1], center[2] + distance)
-            self.camera.look_at(center)
-        elif isinstance(self.camera, gfx.OrthographicCamera):
-            self.camera.width = extent[0] * margin
-            self.camera.height = extent[1] * margin
-            self.camera.local.position = (center[0], center[1], center[2] + radius)
-            self.camera.look_at(center)
+        The camera looks at the cells in the last frame of the last lineage
+        along the direction in which they are spread the least (to minimize
+        occlusions). The direction of their largest spread is horizontal.
+        """
+        lineage = self.lineages[-1]
+        active = np.asarray(lineage.active[-1])
+        positions = np.asarray(lineage.position[-1])[active]
+        radii = np.asarray(lineage.radius[-1])[active]
+        center = (positions.min(axis=0) + positions.max(axis=0)) / 2.0
+
+        # principal axes of the cell positions, sorted by decreasing spread
+        if len(positions) >= 3:
+            axes = np.linalg.svd(positions - positions.mean(axis=0))[2]
+        else:
+            axes = np.eye(3)
+        right, up = axes[0], axes[1]
+        # keep "up" as close to the y-axis as possible
+        if up[1] < 0:
+            up = -up
+        view_direction = np.cross(right, up)
+
+        # radius of a sphere around the center that contains all cells
+        radius = (np.linalg.norm(positions - center, axis=1) + radii).max() * margin
+        fov = np.deg2rad(self.camera.fov)
+        distance = radius / np.sin(fov / 2.0)
+
+        self.camera.world.reference_up = up
+        self.camera.local.position = center + view_direction * distance
+        self.camera.look_at(center)
+
+        # place labels above the cells
+        for scene in [*self.scenes, self.target_scene]:
+            if scene is not None and scene.label is not None:
+                scene.label.local.position = center + up * radius
 
     def toggle_play(self, checked):
         self.playing = bool(checked)

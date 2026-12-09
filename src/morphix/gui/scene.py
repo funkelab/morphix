@@ -129,10 +129,11 @@ class Scene(gfx.Scene):
         self.add(gfx.AmbientLight(intensity=1.0))
         self.add(light)
         self.add(self.objects)
+        self.label = None
         if label is not None:
-            text = gfx.Text(text=label, screen_space=True, font_size=20)
-            text.local.position = (0.0, 5.0, 0.0)
-            self.add(text)
+            self.label = gfx.Text(text=label, screen_space=True, font_size=20)
+            self.label.local.position = (0.0, 5.0, 0.0)
+            self.add(self.label)
 
         self.sphere = gfx.sphere_geometry(
             radius=1,
