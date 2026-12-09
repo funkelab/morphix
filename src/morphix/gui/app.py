@@ -10,6 +10,7 @@ def show_lineage(
     delta_t=1.0,
     inactive_cell_opacity=0.0,
     target=None,
+    target_radius_scale=1.0,
     cell_state_colors="umap",
 ):
     """Show a lineage in the lineage viewer."""
@@ -19,6 +20,7 @@ def show_lineage(
         delta_t,
         inactive_cell_opacity=inactive_cell_opacity,
         target=target,
+        target_radius_scale=target_radius_scale,
         cell_state_colors=cell_state_colors,
     )
     win.setWindowTitle("morphix lineage viewer")

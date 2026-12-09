@@ -28,6 +28,11 @@ class Scene(gfx.Scene):
         target:
 
             An optional target lineage to compare against.
+
+        target_radius_scale:
+
+            A factor to apply to the radii of the target cells. This affects
+            only the visualization.
     """
 
     def __init__(
@@ -37,6 +42,7 @@ class Scene(gfx.Scene):
         inactive_cell_opacity: float = 0.0,
         grid_y: float | None = None,
         target: Cell | None = None,
+        target_radius_scale: float = 1.0,
         state_color_fn: Callable | None = None,
         label: str | None = None,
     ):
@@ -66,6 +72,7 @@ class Scene(gfx.Scene):
         self.target_color = (0.5, 0.5, 0.5)
 
         self.target = target
+        self.target_radius_scale = target_radius_scale
         if self.target is not None:
             assert self.target.num_timesteps == self.lineage.num_timesteps, (
                 "target must have the same number of timesteps as the given lineage"
@@ -250,7 +257,7 @@ class Scene(gfx.Scene):
                 )
                 mesh = gfx.Mesh(self.sphere, material)
                 mesh.local.position = self.target.position[t, i]
-                s = float(self.target.radius[t, i])
+                s = float(self.target.radius[t, i]) * self.target_radius_scale
                 mesh.local.scale = (s, s, s)
                 mesh.render_order = 1
                 cell_meshes.append(mesh)

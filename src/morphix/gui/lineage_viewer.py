@@ -43,6 +43,11 @@ class LineageViewer(QWidget):
 
             An optional target lineage to compare against.
 
+        target_radius_scale:
+
+            A factor to apply to the radii of the target cells. This affects
+            only the visualization.
+
         cell_state_colors:
 
             How to color cells by their state. Possible values are "direct"
@@ -61,6 +66,7 @@ class LineageViewer(QWidget):
         delta_t: float,
         inactive_cell_opacity: float = 0.0,
         target: Cell | None = None,
+        target_radius_scale: float = 1.0,
         cell_state_colors: str = "umap",
         parent=None,
     ):
@@ -165,6 +171,7 @@ class LineageViewer(QWidget):
                         inactive_cell_opacity=inactive_cell_opacity,
                         grid_y=-5.0,
                         target=target,
+                        target_radius_scale=target_radius_scale,
                         state_color_fn=state_color_fn,
                         label=f"iteration {i * 1000}",
                     )
