@@ -6,6 +6,7 @@ import spatial_graph as sg
 
 from ..cell import Cell
 from .colors import random_colors, states_to_rgb
+from .meshes import MorphologyMesher
 
 
 class Scene(gfx.Scene):
@@ -28,6 +29,15 @@ class Scene(gfx.Scene):
         target:
 
             An optional target lineage to compare against.
+
+        cell_opacity:
+
+            The opacity of the meshes showing the cell morphologies.
+
+        mesh_subdivisions:
+
+            The resolution of the meshes showing the cell morphologies (the
+            number of triangles per cell is `20 * 4**mesh_subdivisions`).
     """
 
     def __init__(
@@ -39,6 +49,8 @@ class Scene(gfx.Scene):
         target: Cell | None = None,
         state_color_fn: Callable | None = None,
         label: str | None = None,
+        cell_opacity: float = 0.6,
+        mesh_subdivisions: int = 3,
     ):
         super().__init__()
 
@@ -49,7 +61,9 @@ class Scene(gfx.Scene):
 
         self.graph = self._create_lineage_graph(lineage)
         self.inactive_cell_opacity = inactive_cell_opacity
+        self.cell_opacity = cell_opacity
         self.delta_t = delta_t
+        self.mesher = MorphologyMesher(mesh_subdivisions)
         self.bb_min, self.bb_max = self._compute_bounding_box()
 
         if state_color_fn is None:
@@ -114,12 +128,6 @@ class Scene(gfx.Scene):
             text = gfx.Text(text=label, screen_space=True, font_size=20)
             text.local.position = (0.0, 5.0, 0.0)
             self.add(text)
-
-        self.sphere = gfx.sphere_geometry(
-            radius=1,
-            width_segments=20,
-            height_segments=20,
-        )
 
         self.grid.local.y = grid_y if grid_y is not None else self.bb_min[1] - 1.0
         self.highlight = None
@@ -193,15 +201,25 @@ class Scene(gfx.Scene):
 
     def _compute_bounding_box(self):
         active = self.lineage.active
-        mins = (
-            self.lineage.position[active].reshape(-1, 3)
-            - self.lineage.radius[active].reshape(-1, 1)
-        ).min(axis=0)
-        maxs = (
-            self.lineage.position[active].reshape(-1, 3)
-            + self.lineage.radius[active].reshape(-1, 1)
-        ).max(axis=0)
+        positions = np.asarray(self.lineage.position[active]).reshape(-1, 3)
+        # largest radial extent of each cell
+        extents = self.mesher.radii(self.lineage.morphology[active]).max(axis=-1)
+        mins = (positions - extents.reshape(-1, 1)).min(axis=0)
+        maxs = (positions + extents.reshape(-1, 1)).max(axis=0)
         return mins, maxs
+
+    def _create_cell_mesh(self, morphology, position, color, opacity):
+        """Create a transparent mesh approximating the morphology of a cell."""
+        material = gfx.MeshPhongMaterial(
+            color=color,
+            opacity=opacity,
+            alpha_mode="blend",
+            shininess=100,
+            side="front",
+        )
+        mesh = gfx.Mesh(self.mesher.geometry(morphology), material)
+        mesh.local.position = position
+        return mesh
 
     def _get_cells(self):
         t = self.t
@@ -209,7 +227,7 @@ class Scene(gfx.Scene):
             return self.cached_cells[t]
 
         position = self.lineage.position[t]
-        radii = self.lineage.radius[t]
+        morphologies = np.asarray(self.lineage.morphology[t])
         parents = self.lineage.parent[t]
         active = self.lineage.active[t]
         num_cells = position.shape[0]
@@ -221,18 +239,15 @@ class Scene(gfx.Scene):
 
         # draw each cell
         for i in range(num_cells):
+            if not active[i] and self.inactive_cell_opacity <= 0.0:
+                continue
             color = self.colors[t * num_cells + i]
-            material = gfx.MeshPhongMaterial(
+            mesh = self._create_cell_mesh(
+                morphologies[i],
+                position[i],
                 color=color if active[i] else (1.0, 1.0, 1.0),
-                opacity=0.8 if active[i] else self.inactive_cell_opacity,
-                alpha_mode="blend",
-                shininess=100,
-                side="front",
+                opacity=self.cell_opacity if active[i] else self.inactive_cell_opacity,
             )
-            mesh = gfx.Mesh(self.sphere, material)
-            mesh.local.position = position[i]
-            s = float(radii[i])
-            mesh.local.scale = (s, s, s)
             mesh.render_order = 1 if active[i] else 2
             cell_meshes.append(mesh)
 
@@ -241,17 +256,12 @@ class Scene(gfx.Scene):
             for i in range(self.target.num_cells):
                 if not self.target.active[t, i]:
                     continue
-                material = gfx.MeshPhongMaterial(
+                mesh = self._create_cell_mesh(
+                    self.target.morphology[t, i],
+                    self.target.position[t, i],
                     color=self.target_color,
-                    opacity=0.8,
-                    alpha_mode="blend",
-                    shininess=100,
-                    side="front",
+                    opacity=self.cell_opacity,
                 )
-                mesh = gfx.Mesh(self.sphere, material)
-                mesh.local.position = self.target.position[t, i]
-                s = float(self.target.radius[t, i])
-                mesh.local.scale = (s, s, s)
                 mesh.render_order = 1
                 cell_meshes.append(mesh)
 

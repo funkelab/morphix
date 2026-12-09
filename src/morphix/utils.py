@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 from rich import print as rprint
 
+from . import harmonics
 from .cell import Cell
 from .models import create_model
 from .simulation import simulation_step
@@ -24,8 +25,12 @@ def load_lineage(filename):
         return pickle.load(file)
 
 
-def load_lineage_json(filename, max_num_cells, num_timesteps):
-    """Load a lineage from a JSON file."""
+def load_lineage_json(filename, max_num_cells, num_timesteps, sh_degree=0):
+    """Load a lineage from a JSON file.
+
+    Cells in the JSON are spheres, their morphology will be represented by
+    spherical harmonics coefficients up to `sh_degree`.
+    """
     with open(filename) as f:
         lineage = json.load(f)[:num_timesteps]
 
@@ -61,7 +66,7 @@ def load_lineage_json(filename, max_num_cells, num_timesteps):
     return Cell(
         position=positions,
         parent=parents,
-        radius=radius,
+        morphology=harmonics.sphere(radius, sh_degree),
         state=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
         secretion=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
         concentration=jnp.zeros((num_timesteps, num_cells, 1), dtype=jnp.float32),
@@ -180,6 +185,13 @@ def print_cells(cells: Cell, i=None, limit=None):
                 print_color_values(
                     "\tradius     : ",
                     cell.radius,
+                )
+                print_color_values(
+                    "\tmorphology : ",
+                    cell.morphology,
+                    min_value=-1.0,
+                    max_value=1.0,
+                    max_elements=9,
                 )
                 print_color_values(
                     "\tmot. force : ",

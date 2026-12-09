@@ -4,6 +4,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from . import harmonics
 from .cell import Cell
 from .indexing import masks_to_indices
 from .models import Model, SplitModel
@@ -55,6 +56,9 @@ def simulation_step(
     # apply forces to update cell positions
     forces = cells.motility_force + cells.mechanical_force
     cells = cells.replace(position=cells.position + model.delta_t * forces)
+
+    # apply (generalized) forces to update cell morphologies
+    cells = model.mechanics_model.update_morphology(cells, model.delta_t)
 
     return cells
 
@@ -116,6 +120,9 @@ def react(
     # calculate motility forces
     cells = model.motility_model(cells, extended_attributes)
 
+    # calculate the shape cells want to attain
+    cells = model.morphology_model(cells, extended_attributes)
+
     # compute split probabilities and sample an action
     cells = model.split_prob_model(cells, key, extended_attributes)
 
@@ -128,17 +135,19 @@ def split_cell(cell: Cell, split_model: SplitModel, extended_attributes=False):
     daughter_a_state = state_ratio * cell.state
     daughter_b_state = (1.0 - state_ratio) * cell.state
 
-    volume = (4.0 / 3.0) * jnp.pi * cell.radius**3
-    daughter_a_volume = volume_ratio * volume
-    daughter_b_volume = (1.0 - volume_ratio) * volume
-
-    daughter_a_radius = (daughter_a_volume * 3.0 / (4.0 * jnp.pi)) ** (1.0 / 3)
-    daughter_b_radius = (daughter_b_volume * 3.0 / (4.0 * jnp.pi)) ** (1.0 / 3)
+    # daughters inherit the shape of the parent, scaled to their share of the
+    # volume (the volume is proportional to the cube of the coefficients)
+    daughter_a_morphology = cell.morphology * volume_ratio ** (1.0 / 3)
+    daughter_b_morphology = cell.morphology * (1.0 - volume_ratio) ** (1.0 / 3)
 
     # compute positions of daughter cells by moving them along the division
-    # plane vector, proportional to their radius
-    daughter_a_position = cell.position + division_plane * daughter_b_radius
-    daughter_b_position = cell.position - division_plane * daughter_a_radius
+    # plane vector, such that their surfaces touch on the line connecting them
+    daughter_a_position = cell.position + division_plane * harmonics.radial_extent(
+        daughter_b_morphology, division_plane
+    )
+    daughter_b_position = cell.position - division_plane * harmonics.radial_extent(
+        daughter_a_morphology, -division_plane
+    )
 
     if extended_attributes:
         cell = cell.replace(
@@ -148,12 +157,12 @@ def split_cell(cell: Cell, split_model: SplitModel, extended_attributes=False):
 
     daughter_a = cell.replace(
         state=daughter_a_state,
-        radius=daughter_a_radius,
+        morphology=daughter_a_morphology,
         position=daughter_a_position,
     )
     daughter_b = cell.replace(
         state=daughter_b_state,
-        radius=daughter_b_radius,
+        morphology=daughter_b_morphology,
         position=daughter_b_position,
     )
 

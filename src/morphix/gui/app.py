@@ -11,6 +11,7 @@ def show_lineage(
     inactive_cell_opacity=0.0,
     target=None,
     cell_state_colors="umap",
+    cell_opacity=0.6,
 ):
     """Show a lineage in the lineage viewer."""
     app = PyQt5.QtWidgets.QApplication(sys.argv)
@@ -20,6 +21,7 @@ def show_lineage(
         inactive_cell_opacity=inactive_cell_opacity,
         target=target,
         cell_state_colors=cell_state_colors,
+        cell_opacity=cell_opacity,
     )
     win.setWindowTitle("morphix lineage viewer")
     win.resize(1200, 800)

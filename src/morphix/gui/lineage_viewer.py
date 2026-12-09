@@ -50,6 +50,10 @@ class LineageViewer(QWidget):
             directly) and "umap" (which projects the cell state to 3D
             dimensions).
 
+        cell_opacity:
+
+            The opacity of the meshes showing the cell morphologies.
+
         parent:
 
             QWidget parent.
@@ -62,6 +66,7 @@ class LineageViewer(QWidget):
         inactive_cell_opacity: float = 0.0,
         target: Cell | None = None,
         cell_state_colors: str = "umap",
+        cell_opacity: float = 0.6,
         parent=None,
     ):
         super().__init__(parent)
@@ -167,6 +172,7 @@ class LineageViewer(QWidget):
                         target=target,
                         state_color_fn=state_color_fn,
                         label=f"iteration {i * 1000}",
+                        cell_opacity=cell_opacity,
                     )
                 )
             except ValueError as e:

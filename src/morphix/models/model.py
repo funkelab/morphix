@@ -2,9 +2,11 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from .. import harmonics
 from ..cell import Cell
 from .diffusion import DiffusionModel
 from .mechanics import MechanicsModel
+from .morphology import MorphologyModel
 from .motility import MotilityModel
 from .reaction import ReactionModel
 from .secretion import SecretionModel
@@ -50,6 +52,10 @@ class Model(eqx.Module):
 
             The mechanical model for cell-cell interactions.
 
+        morphology_model:
+
+            A model that predicts the rest shape of a cell from its state.
+
         secretion_model:
 
             A model that predicts which molecules to secret (and at which
@@ -89,6 +95,11 @@ class Model(eqx.Module):
             An optional array of shape `(n, d)` of the initial positions of `n`
             cells. If not given, the model will start with a single cell at
             position `[0.0, 0.0, 0.0]`.
+
+        sh_degree:
+
+            The maximal degree of the spherical harmonics used to represent
+            cell morphologies. A degree of 0 corresponds to spherical cells.
     """
 
     # simulation parameters
@@ -97,6 +108,7 @@ class Model(eqx.Module):
     num_molecules: int
     delta_t: float
     num_initial_cells: int
+    sh_degree: int
     initial_cell_states: jax.Array
     initial_cell_positions: jax.Array
     # models
@@ -104,6 +116,7 @@ class Model(eqx.Module):
     split_prob_model: SplitProbModel
     split_model: SplitModel
     mechanics_model: MechanicsModel
+    morphology_model: MorphologyModel
     secretion_model: SecretionModel
     diffusion_model: DiffusionModel
     reaction_model: ReactionModel
@@ -122,6 +135,7 @@ class Model(eqx.Module):
         split_prob_model: SplitProbModel,
         split_model: SplitModel,
         mechanics_model: MechanicsModel,
+        morphology_model: MorphologyModel,
         secretion_model: SecretionModel,
         diffusion_model: DiffusionModel,
         reaction_model: ReactionModel,
@@ -130,12 +144,14 @@ class Model(eqx.Module):
         direct_loss_weight: float,
         key: jax.Array,
         initial_cell_positions: jax.Array | None = None,
+        sh_degree: int = 4,
     ):
         # hyperparameters
 
         self.max_num_cells = max_num_cells
         self.cell_state_dims = cell_state_dims
         self.num_molecules = num_molecules
+        self.sh_degree = sh_degree
         self.delta_t = float(delta_t)
         self.rl_discount_gamma = float(rl_discount_gamma)
         self.entropy_regularizer = float(entropy_regularizer)
@@ -147,6 +163,7 @@ class Model(eqx.Module):
         self.split_prob_model = split_prob_model
         self.split_model = split_model
         self.mechanics_model = mechanics_model
+        self.morphology_model = morphology_model
         self.secretion_model = secretion_model
         self.diffusion_model = diffusion_model
         self.reaction_model = reaction_model
@@ -184,7 +201,9 @@ class Model(eqx.Module):
 
         cells = Cell(
             position=self.initial_cell_positions,
-            radius=jnp.ones((self.max_num_cells,), dtype=jnp.float32),
+            morphology=harmonics.sphere(
+                jnp.ones((self.max_num_cells,), dtype=jnp.float32), self.sh_degree
+            ),
             state=self.initial_cell_states,
             secretion=jnp.zeros(
                 (self.max_num_cells, self.num_molecules), dtype=jnp.float32
@@ -209,11 +228,20 @@ class Model(eqx.Module):
                 (self.max_num_cells, self.motility_model.spatial_dims),
                 dtype=jnp.float32,
             ),
+            morphology_force=jnp.zeros(
+                (self.max_num_cells, harmonics.num_coefficients(self.sh_degree)),
+                dtype=jnp.float32,
+            ),
+            # filled in below
+            rest_morphology=empty,
             **extended_attrs,
         )
 
         # initial positions
         cells = self.motility_model(cells, extended_attributes)
+
+        # initial rest shapes
+        cells = self.morphology_model(cells, extended_attributes)
 
         # initial split decisions
         cells = self.split_prob_model(cells, key, extended_attributes)
@@ -230,6 +258,7 @@ class Model(eqx.Module):
             "max_num_cells": self.max_num_cells,
             "cell_state_dims": self.cell_state_dims,
             "num_molecules": self.num_molecules,
+            "sh_degree": self.sh_degree,
             "delta_t": self.delta_t,
             "rl_discount_gamma": self.rl_discount_gamma,
             "entropy_regularizer": self.entropy_regularizer,
