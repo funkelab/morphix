@@ -289,6 +289,7 @@ class LineageViewer(QWidget):
         The camera looks at the cells in the last frame of the last lineage
         along the direction in which they are spread the least (to minimize
         occlusions). The direction of their largest spread is horizontal.
+        The grid is placed below the cells, as the floor of this view.
         """
         lineage = self.lineages[-1]
         active = np.asarray(lineage.active[-1])
@@ -316,10 +317,17 @@ class LineageViewer(QWidget):
         self.camera.local.position = center + view_direction * distance
         self.camera.look_at(center)
 
-        # place labels above the cells
+        # place labels above the cells, and the grid as a floor below them
+        # (aligned with the view, it would not be visible otherwise)
+        # (the grid lives in its local xy-plane)
+        grid_rotation = la.quat_from_mat(np.stack([right, view_direction, -up], axis=1))
         for scene in [*self.scenes, self.target_scene]:
-            if scene is not None and scene.label is not None:
+            if scene is None:
+                continue
+            if scene.label is not None:
                 scene.label.local.position = center + up * radius
+            scene.grid.local.rotation = grid_rotation
+            scene.grid.local.position = center - up * radius
 
     def toggle_play(self, checked):
         self.playing = bool(checked)
