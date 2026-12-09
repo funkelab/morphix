@@ -96,6 +96,11 @@ class Model(eqx.Module):
             cells. If not given, the model will start with a single cell at
             position `[0.0, 0.0, 0.0]`.
 
+        initial_cell_radius:
+
+            The (mean) radius of the initial cells, which are spheres. This is
+            a learnable parameter.
+
         sh_degree:
 
             The maximal degree of the spherical harmonics used to represent
@@ -111,6 +116,7 @@ class Model(eqx.Module):
     sh_degree: int
     initial_cell_states: jax.Array
     initial_cell_positions: jax.Array
+    initial_cell_radius: jax.Array
     # models
     motility_model: MotilityModel
     split_prob_model: SplitProbModel
@@ -144,6 +150,7 @@ class Model(eqx.Module):
         direct_loss_weight: float,
         key: jax.Array,
         initial_cell_positions: jax.Array | None = None,
+        initial_cell_radius: float = 1.0,
         sh_degree: int = 4,
     ):
         # hyperparameters
@@ -176,6 +183,7 @@ class Model(eqx.Module):
         self.initial_cell_states = jax.random.uniform(
             key=key, shape=(max_num_cells, cell_state_dims)
         )
+        self.initial_cell_radius = jnp.array(initial_cell_radius, dtype=jnp.float32)
         self.initial_cell_positions = jnp.zeros(
             (self.max_num_cells, self.motility_model.spatial_dims),
             dtype=jnp.float32,
@@ -202,7 +210,9 @@ class Model(eqx.Module):
         cells = Cell(
             position=self.initial_cell_positions,
             morphology=harmonics.sphere(
-                jnp.ones((self.max_num_cells,), dtype=jnp.float32), self.sh_degree
+                self.initial_cell_radius
+                * jnp.ones((self.max_num_cells,), dtype=jnp.float32),
+                self.sh_degree,
             ),
             state=self.initial_cell_states,
             secretion=jnp.zeros(

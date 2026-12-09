@@ -41,7 +41,14 @@ class LineageViewer(QWidget):
 
         target:
 
-            An optional target lineage to compare against.
+            An optional target lineage to compare against. If given, the
+            view is split: the lineage is shown on the left, the target on the
+            right. Both views share the same camera.
+
+        target_radius_scale:
+
+            A factor to apply to the radii of the target cells. This affects
+            only the visualization.
 
         cell_state_colors:
 
@@ -54,6 +61,11 @@ class LineageViewer(QWidget):
 
             The opacity of the meshes showing the cell morphologies.
 
+        show_secretions:
+
+            Whether to show the secretion of molecules as blobs around the
+            cells. Can be toggled with the "m" key.
+
         parent:
 
             QWidget parent.
@@ -65,8 +77,10 @@ class LineageViewer(QWidget):
         delta_t: float,
         inactive_cell_opacity: float = 0.0,
         target: Cell | None = None,
+        target_radius_scale: float = 1.0,
         cell_state_colors: str = "umap",
         cell_opacity: float = 0.6,
+        show_secretions: bool = True,
         parent=None,
     ):
         super().__init__(parent)
@@ -78,6 +92,7 @@ class LineageViewer(QWidget):
         self.current_lineage = 0
         self.playing = False
         self.dark_bg = True
+        self.show_secretions = show_secretions
 
         layout = QVBoxLayout()
         self.setLayout(layout)
@@ -127,6 +142,21 @@ class LineageViewer(QWidget):
         self.set_controller("fly")
 
         self.scenes = []
+        self.target_scene = None
+        if target is not None:
+            assert target.num_timesteps == self.n_timesteps, (
+                "target must have the same number of timesteps as the given lineage"
+            )
+            self.target_scene = Scene(
+                target,
+                delta_t=delta_t,
+                grid_y=-5.0,
+                color=(0.5, 0.5, 0.5),
+                radius_scale=target_radius_scale,
+                label="target",
+                cell_opacity=cell_opacity,
+            )
+            self.viewports = (gfx.Viewport(self.renderer), gfx.Viewport(self.renderer))
 
         if cell_state_colors == "umap":
             state_color_umap = umap.UMAP(
@@ -169,8 +199,8 @@ class LineageViewer(QWidget):
                         delta_t=delta_t,
                         inactive_cell_opacity=inactive_cell_opacity,
                         grid_y=-5.0,
-                        target=target,
                         state_color_fn=state_color_fn,
+                        show_secretions=show_secretions,
                         label=f"iteration {i * 1000}",
                         cell_opacity=cell_opacity,
                     )
@@ -178,9 +208,23 @@ class LineageViewer(QWidget):
             except ValueError as e:
                 print(f"Skipping a lineage: {e}")
         self.active_scene = self.scenes[0]
-        self.canvas.request_draw(
-            lambda: self.renderer.render(self.active_scene, self.camera)
-        )
+        self.reset_camera()
+        self.canvas.request_draw(self.render)
+
+    def render(self):
+        """Render the active lineage (and the target, if given)."""
+        if self.target_scene is None:
+            self.renderer.render(self.active_scene, self.camera)
+            return
+
+        # split view: lineage on the left, target on the right, same camera
+        width, height = self.renderer.logical_size
+        left, right = self.viewports
+        left.rect = (0, 0, width / 2, height)
+        right.rect = (width / 2, 0, width / 2, height)
+        left.render(self.active_scene, self.camera)
+        right.render(self.target_scene, self.camera)
+        self.renderer.flush()
 
     def set_controller(self, mode: str):
         if mode == "fly":
@@ -213,6 +257,8 @@ class LineageViewer(QWidget):
             self.advance_lineage(1)
         elif event["key"] == "b":
             self.toggle_bg()
+        elif event["key"] == "m":
+            self.toggle_secretions()
         elif event["key"] == "p":
             self.take_screenshot()
         elif event["key"] == "v":
@@ -235,23 +281,42 @@ class LineageViewer(QWidget):
         self.set_hover(origin, direction)
 
     def reset_camera(self, margin=1.2):
-        """Position the camera such that all objects are visible."""
-        bb_min, bb_max = self.active_scene.bounding_box
-        center = (bb_min + bb_max) / 2.0
-        extent = bb_max - bb_min
-        radius = np.linalg.norm(extent) / 2.0 * margin
+        """Center the camera on the final cells, looking at their flat side.
 
-        if isinstance(self.camera, gfx.PerspectiveCamera):
-            # Compute distance from center based on FOV
-            fov = np.deg2rad(self.camera.fov)
-            distance = radius / np.sin(fov / 2.0)
-            self.camera.local.position = (center[0], center[1], center[2] + distance)
-            self.camera.look_at(center)
-        elif isinstance(self.camera, gfx.OrthographicCamera):
-            self.camera.width = extent[0] * margin
-            self.camera.height = extent[1] * margin
-            self.camera.local.position = (center[0], center[1], center[2] + radius)
-            self.camera.look_at(center)
+        The camera looks at the cells in the last frame of the last lineage
+        along the direction in which they are spread the least (to minimize
+        occlusions). The direction of their largest spread is horizontal.
+        """
+        lineage = self.lineages[-1]
+        active = np.asarray(lineage.active[-1])
+        positions = np.asarray(lineage.position[-1])[active]
+        radii = np.asarray(lineage.radius[-1])[active]
+        center = (positions.min(axis=0) + positions.max(axis=0)) / 2.0
+
+        # principal axes of the cell positions, sorted by decreasing spread
+        if len(positions) >= 3:
+            axes = np.linalg.svd(positions - positions.mean(axis=0))[2]
+        else:
+            axes = np.eye(3)
+        right, up = axes[0], axes[1]
+        # keep "up" as close to the y-axis as possible
+        if up[1] < 0:
+            up = -up
+        view_direction = np.cross(right, up)
+
+        # radius of a sphere around the center that contains all cells
+        radius = (np.linalg.norm(positions - center, axis=1) + radii).max() * margin
+        fov = np.deg2rad(self.camera.fov)
+        distance = radius / np.sin(fov / 2.0)
+
+        self.camera.world.reference_up = up
+        self.camera.local.position = center + view_direction * distance
+        self.camera.look_at(center)
+
+        # place labels above the cells
+        for scene in [*self.scenes, self.target_scene]:
+            if scene is not None and scene.label is not None:
+                scene.label.local.position = center + up * radius
 
     def toggle_play(self, checked):
         self.playing = bool(checked)
@@ -270,16 +335,31 @@ class LineageViewer(QWidget):
         lineage = (self.current_lineage + delta) % len(self.lineages)
         self.lineage_slider.setValue(lineage)
 
+    @property
+    def visible_scenes(self):
+        if self.target_scene is None:
+            return [self.active_scene]
+        return [self.active_scene, self.target_scene]
+
     def set_highlight(self, index=None):
         self.active_scene.set_highlight(index)
         self.canvas.update()
 
     def set_hover(self, origin, direction):
-        self.active_scene.set_hover(origin, direction)
+        for scene in self.visible_scenes:
+            scene.set_hover(origin, direction)
         self.canvas.update()
 
     def toggle_bg(self):
-        self.active_scene.toggle_bg()
+        for scene in [*self.scenes, self.target_scene]:
+            if scene is not None:
+                scene.toggle_bg()
+        self.canvas.update()
+
+    def toggle_secretions(self):
+        self.show_secretions = not self.show_secretions
+        for scene in self.scenes:
+            scene.set_show_secretions(self.show_secretions)
         self.canvas.update()
 
     def take_screenshot(self, filename="screenshot.png"):
@@ -295,7 +375,7 @@ class LineageViewer(QWidget):
             self.lineage_slider.setValue(lineage)
             for t in tqdm(range(self.n_timesteps), leave=False):
                 self.t_slider.setValue(t)
-                self.renderer.render(self.active_scene, self.camera)
+                self.render()
                 frame = Image.fromarray(self.renderer.snapshot())
                 frames.append(frame)
 
@@ -309,7 +389,8 @@ class LineageViewer(QWidget):
             return
         self.current_t = t
         self.t_label.setText(f"t = {self.current_t} / {self.n_timesteps - 1}")
-        self.active_scene.set_timestep(self.current_t)
+        for scene in self.visible_scenes:
+            scene.set_timestep(self.current_t)
         self.canvas.update()
 
     def on_lineage_slider_changed(self, lineage):
@@ -326,6 +407,11 @@ class LineageViewer(QWidget):
 
     def get_mouse_ray(self, x, y):
         width, height = self.renderer.logical_size
+        if self.target_scene is not None:
+            # both views show the same, x is relative to the view under the
+            # pointer
+            width = width / 2
+            x = x % width
         ndc_x = (x / width) * 2.0 - 1.0
         ndc_y = -((y / height) * 2.0 - 1.0)
 
