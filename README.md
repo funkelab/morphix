@@ -20,8 +20,7 @@ reinforcement learning.
 In the future, this will allow learning the development rules that give rise to
 different morphologies.
 
-
-https://github.com/user-attachments/assets/0f7b1f1e-4527-42ef-9bd6-482085ba2955
+https://github.com/user-attachments/assets/a1b98dfc-ec06-44f2-98e0-ec978250d105
 
 ### Note
 
