@@ -16,8 +16,15 @@ def show_lineage(
     cell_opacity=0.6,
     show_secretions=True,
     lineage_labels=None,
+    models=None,
+    simulation_key=None,
 ):
-    """Show a lineage in the lineage viewer."""
+    """Show a lineage in the lineage viewer.
+
+    If the `models` that created the lineages and the `simulation_key` they
+    were simulated with are given, the parameters of the mechanical model can
+    be changed in the viewer (see `LineageViewer`).
+    """
     app = PyQt5.QtWidgets.QApplication(sys.argv)
     win = LineageViewer(
         lineage,
@@ -29,6 +36,8 @@ def show_lineage(
         cell_opacity=cell_opacity,
         show_secretions=show_secretions,
         lineage_labels=lineage_labels,
+        models=models,
+        simulation_key=simulation_key,
     )
     win.setWindowTitle("morphix lineage viewer")
     win.resize(1200, 800)

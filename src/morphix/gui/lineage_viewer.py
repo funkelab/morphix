@@ -19,6 +19,12 @@ from rendercanvas.auto import RenderCanvas
 from tqdm import tqdm
 
 from ..cell import Cell
+from .parameters import (
+    MECHANICS_PARAMETERS,
+    ParameterPanel,
+    SimulationThread,
+    get_mechanics_parameters,
+)
 from .scene import Scene
 from .video import VideoWriter, training_progress_schedule
 
@@ -72,6 +78,21 @@ class LineageViewer(QWidget):
             Whether to show the secretion of molecules as blobs around the
             cells. Can be toggled with the "m" key.
 
+        models:
+
+            The models that created the lineages (one per lineage). If given,
+            the parameters of the mechanical model are shown next to the
+            lineage and can be changed. Changing a parameter simulates the
+            shown lineage again (in the background). A changed parameter
+            applies to every lineage, the others are the ones of the model
+            of the shown lineage.
+
+        simulation_key:
+
+            The JAX random key that was used to simulate the lineages. Used
+            to simulate them again with changed parameters. Required if
+            `models` are given.
+
         parent:
 
             QWidget parent.
@@ -88,12 +109,21 @@ class LineageViewer(QWidget):
         cell_opacity: float = 0.6,
         show_secretions: bool = True,
         lineage_labels: list[str] | None = None,
+        models=None,
+        simulation_key=None,
         parent=None,
     ):
         super().__init__(parent)
         if isinstance(lineages, Cell):
             lineages = [lineages]
-        self.lineages = lineages
+        self.lineages = list(lineages)
+        self.models = models
+        self.simulation_key = simulation_key
+        if models is not None:
+            assert len(models) == len(self.lineages), "one model per lineage needed"
+            assert simulation_key is not None, (
+                "simulation_key is needed to simulate lineages again"
+            )
         self.n_timesteps = lineages[0].position.shape[0]
         self.current_t = 0
         self.current_lineage = 0
@@ -104,7 +134,17 @@ class LineageViewer(QWidget):
         layout = QVBoxLayout()
         self.setLayout(layout)
         self.canvas = RenderCanvas()
-        layout.addWidget(self.canvas, stretch=1)
+        self.parameter_panel = None
+        if models is None:
+            layout.addWidget(self.canvas, stretch=1)
+        else:
+            self.parameter_panel = ParameterPanel()
+            self.parameter_panel.changed.connect(self.on_parameter_changed)
+            self.parameter_panel.reset.connect(self.reset_parameters)
+            view = QHBoxLayout()
+            view.addWidget(self.canvas, stretch=1)
+            view.addWidget(self.parameter_panel)
+            layout.addLayout(view, stretch=1)
         self.canvas.add_event_handler(self.on_key_down, "key_down")
         self.canvas.add_event_handler(self.on_pointer_move, "pointer_move")
 
@@ -196,30 +236,54 @@ class LineageViewer(QWidget):
 
         def state_color_fn(s):
             colors = state_to_3d(s)
-            return (colors - colors_min) / (colors_max - colors_min)
+            # (lineages that are simulated again can leave the initial range)
+            return np.clip((colors - colors_min) / (colors_max - colors_min), 0, 1)
 
         if lineage_labels is None:
             lineage_labels = [f"iteration {i * 1000}" for i in range(len(lineages))]
 
-        for lineage, label in zip(self.lineages, lineage_labels, strict=True):
+        self.scene_args = {
+            "delta_t": delta_t,
+            "inactive_cell_opacity": inactive_cell_opacity,
+            "grid_y": -5.0,
+            "state_color_fn": state_color_fn,
+            "cell_opacity": cell_opacity,
+        }
+        # the lineages (and models) that are shown
+        self.scene_lineages = []
+        self.scene_labels = []
+        for index, (lineage, label) in enumerate(
+            zip(self.lineages, lineage_labels, strict=True)
+        ):
             try:
                 self.scenes.append(
                     Scene(
                         lineage,
-                        delta_t=delta_t,
-                        inactive_cell_opacity=inactive_cell_opacity,
-                        grid_y=-5.0,
-                        state_color_fn=state_color_fn,
                         show_secretions=show_secretions,
                         label=label,
-                        cell_opacity=cell_opacity,
+                        **self.scene_args,
                     )
                 )
+                self.scene_lineages.append(index)
+                self.scene_labels.append(label)
             except ValueError as e:
                 print(f"Skipping a lineage: {e}")
         self.active_scene = self.scenes[0]
         self.reset_camera()
         self.canvas.request_draw(self.render)
+
+        # parameters of the mechanical model
+        self.simulation_thread = None
+        if models is not None:
+            # the parameters stored with each model
+            self.model_parameters = [
+                get_mechanics_parameters(models[index]) for index in self.scene_lineages
+            ]
+            # the parameters each shown lineage was simulated with
+            self.simulated_parameters = [dict(p) for p in self.model_parameters]
+            # parameters changed by the user, they apply to all lineages
+            self.changed_parameters = {}
+            self.show_parameters()
 
     def render(self):
         """Render the active lineage (and the target, if given)."""
@@ -380,6 +444,128 @@ class LineageViewer(QWidget):
             scene.set_show_secretions(self.show_secretions)
         self.canvas.update()
 
+    @property
+    def parameters(self):
+        """The mechanical parameters to show the current lineage with."""
+        return {
+            **self.model_parameters[self.current_lineage],
+            **self.changed_parameters,
+        }
+
+    def show_parameters(self):
+        """Show the parameters for the current lineage in the panel."""
+        defaults = self.model_parameters[self.current_lineage]
+        self.parameter_panel.set_values(
+            self.parameters,
+            changed=[
+                name
+                for name, value in self.changed_parameters.items()
+                if value != defaults[name]
+            ],
+        )
+
+    def on_parameter_changed(self, name, value):
+        decimals = {p.name: p.decimals for p in MECHANICS_PARAMETERS}[name]
+        self.changed_parameters[name] = round(value, decimals)
+        self.show_parameters()
+        self.update_simulation()
+
+    def reset_parameters(self):
+        """Use the parameters stored with the models again."""
+        self.changed_parameters = {}
+        self.show_parameters()
+        self.update_simulation()
+
+    def update_simulation(self):
+        """Simulate the current lineage again if its parameters changed.
+
+        The simulation runs in a background thread, one at a time. If the
+        parameters or the lineage change in the meantime, this is called
+        again when the simulation is done.
+        """
+        if self.parameter_panel is None:
+            return
+        if self.simulation_thread is not None:
+            # called again once the running simulation is done
+            self.parameter_panel.set_status("Updating simulation...", busy=True)
+            return
+        index = self.current_lineage
+        parameters = self.parameters
+        if parameters == self.simulated_parameters[index]:
+            self.parameter_panel.set_status("")
+            return
+        self.parameter_panel.set_status("Updating simulation...", busy=True)
+        self.simulation_thread = SimulationThread(
+            index,
+            self.models[self.scene_lineages[index]],
+            parameters,
+            self.n_timesteps,
+            self.simulation_key,
+            parent=self,
+        )
+        self.simulation_thread.simulated.connect(self.on_simulated)
+        self.simulation_thread.failed.connect(self.on_simulation_failed)
+        self.simulation_thread.start()
+
+    def on_simulated(self, index, parameters, lineage):
+        self.finish_simulation_thread()
+        try:
+            self.set_lineage(index, lineage)
+        except ValueError as e:
+            self.on_simulation_failed(index, parameters, str(e))
+            return
+        self.simulated_parameters[index] = parameters
+        self.update_simulation()
+
+    def on_simulation_failed(self, index, parameters, message):
+        self.finish_simulation_thread()
+        # keep showing the previous simulation, do not try again until the
+        # parameters change
+        print(f"Simulation failed: {message}")
+        if index == self.current_lineage and parameters == self.parameters:
+            self.parameter_panel.set_status(f"Simulation failed: {message}")
+        else:
+            self.update_simulation()
+
+    def finish_simulation_thread(self):
+        if self.simulation_thread is not None:
+            self.simulation_thread.wait()
+            self.simulation_thread.deleteLater()
+            self.simulation_thread = None
+
+    def set_lineage(self, index, lineage):
+        """Replace one of the shown lineages."""
+        if not bool(np.isfinite(np.asarray(lineage.position)).all()):
+            raise ValueError("the simulation is not finite")
+        old = self.scenes[index]
+        scene = Scene(
+            lineage,
+            show_secretions=self.show_secretions,
+            label=self.scene_labels[index],
+            **self.scene_args,
+        )
+        # same view as the scene it replaces
+        if not old.dark_bg:
+            scene.toggle_bg()
+        scene.grid.local.rotation = old.grid.local.rotation
+        scene.grid.local.position = old.grid.local.position
+        if scene.label is not None:
+            scene.label.local.position = old.label.local.position
+        scene.highlight = old.highlight
+        scene.set_timestep(self.current_t)
+        old.clear_cache()
+        self.scenes[index] = scene
+        self.lineages[self.scene_lineages[index]] = lineage
+        if index == self.current_lineage:
+            self.active_scene = scene
+        self.canvas.update()
+
+    def closeEvent(self, event):
+        # do not destroy a running simulation thread
+        if self.simulation_thread is not None:
+            self.simulation_thread.wait()
+        super().closeEvent(event)
+
     def take_screenshot(self, filename="screenshot.png"):
         image = Image.fromarray(self.renderer.snapshot())
         image.save(f"screenshot_{self.timestamp()}.png")
@@ -482,6 +668,9 @@ class LineageViewer(QWidget):
         self.active_scene = self.scenes[self.current_lineage]
         self.active_scene.set_timestep(self.current_t)
         self.canvas.update()
+        if self.parameter_panel is not None:
+            self.show_parameters()
+            self.update_simulation()
 
     def get_mouse_ray(self, x, y):
         width, height = self.renderer.logical_size
