@@ -1,20 +1,36 @@
 import equinox as eqx
 
 from ..cell import Cell
-from ..mechanics import harmonic_morse_force, relax_morphology
+from ..mechanics import contact_force, relax_morphology
 
 
 class MechanicsModel(eqx.Module):
     """Mechanical interactions between cells.
 
+    Cells in contact repel each other with an energy proportional to the
+    volume of their overlap, and adhere to each other with an energy
+    proportional to the area of their contact (see
+    `morphix.mechanics.contact_potential`). The resulting forces move and
+    deform the cells.
+
     Args:
-        morse_well_width:
+        contact_stiffness:
 
-            The width of the Morse potential between cell surfaces.
+            The energy per volume of the overlap of two cells.
 
-        morse_well_depth:
+        contact_adhesion:
 
-            The depth of the Morse potential between cell surfaces.
+            The energy per area of the contact between two cells.
+
+        adhesion_range:
+
+            The distance between cell surfaces from which on cells attract
+            each other.
+
+        contact_angle:
+
+            The half-angle (in radians) of the caps over which cell surfaces
+            are averaged to measure the gap between two cells.
 
         morphology_stiffness:
 
@@ -30,54 +46,44 @@ class MechanicsModel(eqx.Module):
 
             Maximal relative deviation of the radial extent of a cell from its
             mean radius, in `[0, 1)`.
-
-        num_contact_samples:
-
-            The number of points on the surface of each cell that are used to
-            find where cells touch or overlap.
-
-        contact_smoothness:
-
-            How smoothly contacts between cells are resolved, relative to the
-            radius of the cells (see `morphix.mechanics.contact_gaps`).
     """
 
-    morse_well_width: float
-    morse_well_depth: float
+    contact_stiffness: float
+    contact_adhesion: float
+    adhesion_range: float
+    contact_angle: float
     morphology_stiffness: float
     morphology_mobility: float
     max_deformation: float
-    num_contact_samples: int
-    contact_smoothness: float
 
     def __init__(
         self,
-        morse_well_width,
-        morse_well_depth,
+        contact_stiffness,
+        contact_adhesion,
+        adhesion_range,
+        contact_angle=0.75,
         morphology_stiffness=1.0,
         morphology_mobility=1.0,
         max_deformation=0.9,
-        num_contact_samples=128,
-        contact_smoothness=0.05,
     ):
-        self.morse_well_width = float(morse_well_width)
-        self.morse_well_depth = float(morse_well_depth)
+        self.contact_stiffness = float(contact_stiffness)
+        self.contact_adhesion = float(contact_adhesion)
+        self.adhesion_range = float(adhesion_range)
+        self.contact_angle = float(contact_angle)
         self.morphology_stiffness = float(morphology_stiffness)
         self.morphology_mobility = float(morphology_mobility)
         self.max_deformation = float(max_deformation)
-        self.num_contact_samples = int(num_contact_samples)
-        self.contact_smoothness = float(contact_smoothness)
 
     def __call__(self, cells: Cell, extended_attributes: bool = False):
         # inactive cells are masked out
-        force, morphology_force = harmonic_morse_force(
+        force, morphology_force = contact_force(
             cells.position,
             cells.morphology,
             cells.active,
-            well_width=self.morse_well_width,
-            well_depth=self.morse_well_depth,
-            num_samples=self.num_contact_samples,
-            smoothness=self.contact_smoothness,
+            stiffness=self.contact_stiffness,
+            adhesion=self.contact_adhesion,
+            adhesion_range=self.adhesion_range,
+            angle=self.contact_angle,
         )
         return cells.replace(mechanical_force=force, morphology_force=morphology_force)
 

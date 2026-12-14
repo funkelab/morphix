@@ -19,8 +19,10 @@ def create_model(
     num_molecules,
     delta_t,
     exploration_eps=0.0,
-    morse_well_width=1.0,
-    morse_well_depth=1.0,
+    contact_stiffness=0.05,
+    contact_adhesion=0.005,
+    adhesion_range=0.5,
+    contact_angle=0.75,
     rl_discount_gamma=0.9,
     entropy_regularizer=0.0,
     direct_loss_weight=0.1,
@@ -31,8 +33,6 @@ def create_model(
     morphology_mobility=1.0,
     max_deformation=0.9,
     active_deformation=0.5,
-    num_contact_samples=128,
-    contact_smoothness=0.05,
 ):
     key1, key2, key3, key4, key5, key6 = jax.random.split(key, 6)
 
@@ -57,13 +57,13 @@ def create_model(
     )
 
     mechanics_model = MechanicsModel(
-        morse_well_width,
-        morse_well_depth,
+        contact_stiffness,
+        contact_adhesion,
+        adhesion_range,
+        contact_angle=contact_angle,
         morphology_stiffness=morphology_stiffness,
         morphology_mobility=morphology_mobility,
         max_deformation=max_deformation,
-        num_contact_samples=num_contact_samples,
-        contact_smoothness=contact_smoothness,
     )
     morphology_model = MorphologyModel(
         cell_state_dims,

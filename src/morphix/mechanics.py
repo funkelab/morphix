@@ -1,52 +1,10 @@
+from functools import cache
+
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from . import harmonics
-
-
-def morse_force(positions, radii, active, well_width, well_depth):
-    """Morse forces between spherical cells.
-
-    Kept as a reference, the simulation uses `harmonic_morse_force`, which is
-    identical to this function for morphologies of degree 0.
-    """
-
-    def potential_function(p):
-        # we are only interested in the upper triangular pairs
-        trui_indices = jnp.triu_indices(p.shape[0], k=1)
-
-        # compute pairwise distances (eps before sqrt for finite gradients)
-        distances = jnp.sqrt(((p[:, None, :] - p[None, :, :]) ** 2).sum(-1) + 1e-8)
-        distances = distances[trui_indices]
-
-        # compute pairwise equilibrium distances
-        equilibrium_distances = radii[:, None] + radii[None, :]
-        equilibrium_distances = equilibrium_distances[trui_indices]
-
-        # find pairs of active cells
-        active_pairs = active[:, None] * active[None, :]
-        active_pairs = active_pairs[trui_indices]
-
-        # compute morse potential
-        potentials = (
-            well_depth
-            * (1 - jnp.exp(-1.0 / well_width * (distances - equilibrium_distances)))
-            ** 2
-        )
-
-        # zero-out potentials from inactive cells
-        potentials = potentials * active_pairs
-
-        # discard duplicates and diagonal entries
-        return potentials.sum()
-
-    # compute gradient of morse potential wrt to positions
-    grad = jax.grad(potential_function)(positions)
-
-    # forces are negative gradients of potential function
-    forces = -grad
-
-    return forces
 
 
 def centerline_gaps(positions, morphologies):
@@ -80,82 +38,101 @@ def centerline_gaps(positions, morphologies):
     return distances - extents_i - extents_j
 
 
-def surface_gaps(positions, morphologies, num_samples):
-    """Compute how far sample points on each cell surface are from other cells.
+@cache
+def cap_weights(degree: int, angle: float) -> np.ndarray:
+    """Weights that average a spherical harmonics expansion over caps.
 
-    For a sample point `p` on the surface of cell `i`, the gap to cell `j` is
-    measured along the ray from the center of `j` through `p`:
+    The mean of `r(v) = sum_lm c_lm Y_lm(v)` over the spherical cap of
+    half-angle `angle` (in radians) around a direction `u` is
 
-        g = |p - x_j| - r_j((p - x_j) / |p - x_j|)
+        sum_lm k_l c_lm Y_lm(u)
 
-    which is negative if (and only if) `p` is inside of cell `j`.
+        k_l = (P_{l-1}(cos(angle)) - P_{l+1}(cos(angle)))
+              / ((2l + 1) * (1 - cos(angle)))
+
+        k_0 = 1
+
+    with the Legendre polynomials `P_l` (Funk-Hecke theorem), i.e., averaging
+    amounts to a factor per degree.
 
     Returns:
-        Array of shape `(n, n, num_samples)`, where element `[i, j, k]` is the
-        gap of sample `k` of cell `i` to cell `j`.
+        The weights `k_l` for each coefficient, shape `((degree + 1)**2,)`.
     """
-    degree = harmonics.degree_of(morphologies)
-    directions, basis = harmonics.surface_samples(degree, num_samples)
-
-    # (n, k, 3): sample points on the surface of each cell
-    radii = morphologies @ basis.T
-    points = positions[:, None, :] + radii[:, :, None] * directions
-
-    # (n, n, k, 3): sample points of cell i relative to the center of cell j
-    offsets = points[:, None, :, :] - positions[None, :, None, :]
-    distances = jnp.sqrt((offsets**2).sum(-1) + 1e-8)
-
-    if degree == 0:
-        extents = radii[None, :, :1]
-    else:
-        extents = harmonics.radial_extent(
-            morphologies[None, :, None, :], offsets / distances[..., None]
+    x = np.cos(angle)
+    legendre = [1.0, x]
+    for ell in range(1, degree + 1):
+        legendre.append(
+            ((2 * ell + 1) * x * legendre[ell] - ell * legendre[ell - 1]) / (ell + 1)
         )
-
-    return distances - extents
-
-
-def _soft_min_gaps(positions, morphologies, num_samples, temperatures):
-    """Soft minimum over the center line gap and all surface sample gaps."""
-    index_i, index_j = jnp.triu_indices(positions.shape[0], k=1)
-    sample_gaps = surface_gaps(positions, morphologies, num_samples)
-    gaps = jnp.concatenate(
-        (
-            centerline_gaps(positions, morphologies)[:, None],
-            sample_gaps[index_i, index_j],
-            sample_gaps[index_j, index_i],
-        ),
-        axis=-1,
-    )
-    return -temperatures * jax.nn.logsumexp(-gaps / temperatures[:, None], axis=-1)
+    weights = [1.0]
+    for ell in range(1, degree + 1):
+        if angle < 1e-4:
+            weights.append(1.0)
+        else:
+            weights.append(
+                (legendre[ell - 1] - legendre[ell + 1]) / ((2 * ell + 1) * (1.0 - x))
+            )
+    return np.array(weights, dtype=np.float32)[harmonics.degrees(degree).astype(int)]
 
 
-def contact_gaps(positions, morphologies, num_samples=128, smoothness=0.05):
-    """Compute the gaps between the surfaces of all pairs of cells.
+def cap_gaps(positions, morphologies, angle):
+    """Gaps between cell surfaces, averaged over the caps facing each other.
 
-    The gap between two cells is the smallest (radial) distance between their
-    surfaces, which is negative if the cells overlap. For spheres, this is the
-    gap along the line connecting the cell centers (see `centerline_gaps`).
-    For other shapes, cells can touch or overlap away from the center line. To
-    detect that, the gaps of `num_samples` points on the surface of either
-    cell to the other cell are considered as well (see `surface_gaps`). The
-    gap is then
+    Like `centerline_gaps`, but the radial extents of the two cells are
+    averaged over the caps of half-angle `angle` around the line connecting
+    the cells, instead of evaluated on this line:
 
-        h_ij = d_ij - R_i - R_j + s_ij(morphologies) - s_ij(spheres)
+        h_ij = |x_j - x_i| - <r_i>(u_ij) - <r_j>(-u_ij)
 
-    where `d_ij` is the distance between the cell centers, `R_i` is the mean
-    radius of cell `i`, and `s_ij` is the soft minimum
+    In contrast to the gap on the center line, this gap can not be increased
+    by a dent in the direction of another cell that is compensated by a bulge
+    around it. To first order in the deformation of the cells, the volume of
+    the overlap of two cells is the overlap of two spheres with this gap, if
+    `angle` is the half-angle of the overlap as seen from the cell centers.
 
-        s_ij = -t * log(sum_c exp(-g_c / t))
+    Averaging is a factor per coefficient (see `cap_weights`), i.e., this
+    is the gap on the center line for other coefficients.
 
-    over the center line gap and all surface sample gaps `g_c` between `i` and
-    `j`, with temperature `t = smoothness * (R_i + R_j) / 2`. The soft minimum
-    is evaluated once for the actual morphologies, and once for spheres with
-    the same mean radii. The latter removes the bias of the soft minimum,
-    such that `h_ij` is exactly `d_ij - R_i - R_j` for spherical cells.
+    Returns:
+        The gaps for each pair `i < j`, as an array of shape `(n(n - 1)/2,)`,
+        ordered like `jnp.triu_indices(n, k=1)`.
+    """
+    weights = cap_weights(harmonics.degree_of(morphologies), float(angle))
+    return centerline_gaps(positions, morphologies * weights)
 
-    The soft (instead of a hard) minimum ensures that forces derived from the
-    gaps vary smoothly and are distributed over the area of a contact.
+
+def contact_potential(
+    positions,
+    morphologies,
+    active,
+    stiffness,
+    adhesion,
+    adhesion_range,
+    angle=0.75,
+):
+    """Repulsion and adhesion between cells in contact.
+
+    With the gap `h` between two cells (see `cap_gaps`), their indentation
+    `delta = max(-h, 0)`, and `R = R_i R_j / (R_i + R_j)` for mean radii `R_i`
+    and `R_j`:
+
+    * Repulsion: cells are incompressible, the energy is proportional to the
+      volume of their overlap (which is `pi R delta^2` for spheres):
+
+          E_r = stiffness * pi * R * delta^2
+
+    * Adhesion: the energy is proportional to the area of the contact (`2 pi
+      R delta` for spheres), i.e., cells in contact are pulled together with
+      the constant force `F = 2 pi R * adhesion`. This force sets in linearly
+      over a distance of `adhesion_range` before cells touch:
+
+          E_a = -F * (adhesion_range / 2 - h)                      if h <= 0
+                -F * (adhesion_range - h)^2 / (2 * adhesion_range)  if 0 < h < range
+                0                                                  otherwise
+
+    Forces are continuous, piecewise linear in `h`, and zero beyond
+    `adhesion_range`. Two cells are in equilibrium at an indentation of
+    `adhesion / stiffness`.
 
     Args:
         positions:
@@ -167,85 +144,69 @@ def contact_gaps(positions, morphologies, num_samples=128, smoothness=0.05):
             Array of shape `(n, (L + 1)**2)` of spherical harmonics
             coefficients.
 
-        num_samples:
+        active:
 
-            The number of sample points per cell surface. If 0 (or if the
-            morphologies are spheres, i.e., `L = 0`), only the gap along the
-            center line is used.
+            Array of shape `(n,)`, inactive cells do not interact.
 
-        smoothness:
+        stiffness:
 
-            The temperature of the soft minimum, relative to the mean radius
-            of two cells. Should not be much smaller than the (angular)
-            distance between sample points, i.e., `sqrt(4 * pi / num_samples)`
-            times the curvature of the gap, to keep forces smooth.
+            The energy per volume of the overlap of two cells.
+
+        adhesion:
+
+            The energy per area of the contact between two cells.
+
+        adhesion_range:
+
+            The gap from which on cells attract each other.
+
+        angle:
+
+            The half-angle (in radians) of the caps over which cell surfaces
+            are averaged to measure the gap between two cells.
 
     Returns:
-        The gaps for each pair `i < j`, as an array of shape `(n(n - 1)/2,)`,
-        ordered like `jnp.triu_indices(n, k=1)`.
+        The sum of `E_r + E_a` over all pairs of active cells.
     """
-    if num_samples <= 0 or harmonics.degree_of(morphologies) == 0:
-        return centerline_gaps(positions, morphologies)
-
     index_i, index_j = jnp.triu_indices(positions.shape[0], k=1)
-
-    # spheres with the same mean radii
-    spheres = morphologies[:, :1]
+    gaps = cap_gaps(positions, morphologies, angle)
     radii = harmonics.mean_radius(morphologies)
-    temperatures = smoothness * 0.5 * (radii[index_i] + radii[index_j])
+    reduced_radii = radii[index_i] * radii[index_j] / (radii[index_i] + radii[index_j])
 
-    return (
-        centerline_gaps(positions, spheres)
-        + _soft_min_gaps(positions, morphologies, num_samples, temperatures)
-        - _soft_min_gaps(positions, spheres, num_samples, temperatures)
-    )
+    indentation = jax.nn.relu(-gaps)
+    repulsion = stiffness * jnp.pi * reduced_radii * indentation**2
 
+    force = 2.0 * jnp.pi * reduced_radii * adhesion
+    approaching = jax.nn.relu(adhesion_range - jax.nn.relu(gaps))
+    adhesion_energy = -force * (approaching**2 / (2.0 * adhesion_range) + indentation)
 
-def harmonic_morse_potential(
-    positions,
-    morphologies,
-    active,
-    well_width,
-    well_depth,
-    num_samples=128,
-    smoothness=0.05,
-):
-    """The total Morse potential between cells with harmonic morphologies.
-
-    This is the Morse potential evaluated on the gap between the surfaces of
-    each pair of cells (see `contact_gaps`):
-
-        E = sum_{i<j} D * (1 - exp(-h_ij / w))^2
-    """
-    index_i, index_j = jnp.triu_indices(positions.shape[0], k=1)
-    gaps = contact_gaps(positions, morphologies, num_samples, smoothness)
-    potentials = well_depth * (1 - jnp.exp(-gaps / well_width)) ** 2
+    potentials = repulsion + adhesion_energy
 
     # zero-out potentials from inactive cells
     return (potentials * active[index_i] * active[index_j]).sum()
 
 
-def harmonic_morse_force(
+def contact_force(
     positions,
     morphologies,
     active,
-    well_width,
-    well_depth,
-    num_samples=128,
-    smoothness=0.05,
+    stiffness,
+    adhesion,
+    adhesion_range,
+    angle=0.75,
 ):
     """Forces between cells with morphologies given by spherical harmonics.
 
     Returns:
         A tuple `(forces, morphology_forces)`: the negative gradients of
-        `harmonic_morse_potential` with respect to the positions (shape `(n,
-        3)`) and with respect to the spherical harmonics coefficients (shape
-        `(n, (L + 1)**2)`). The latter are the generalized forces that deform
-        the cells.
+        `contact_potential` with respect to the positions (shape `(n, 3)`)
+        and with respect to the spherical harmonics coefficients (shape `(n,
+        (L + 1)**2)`). The latter are the generalized forces that deform the
+        cells.
     """
-    grad_positions, grad_morphologies = jax.grad(
-        harmonic_morse_potential, argnums=(0, 1)
-    )(positions, morphologies, active, well_width, well_depth, num_samples, smoothness)
+    grad_positions, grad_morphologies = jax.grad(contact_potential, argnums=(0, 1))(
+        positions, morphologies, active, stiffness, adhesion, adhesion_range, angle
+    )
 
     return -grad_positions, -grad_morphologies
 

@@ -1,3 +1,4 @@
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import morphix as mx
@@ -5,15 +6,18 @@ import numpy as np
 import pytest
 from morphix import harmonics
 from morphix.mechanics import (
-    contact_gaps,
-    harmonic_morse_force,
-    harmonic_morse_potential,
-    morse_force,
+    cap_gaps,
+    cap_weights,
+    centerline_gaps,
+    contact_force,
+    contact_potential,
     relax_morphology,
 )
 
-WIDTH = 0.5
-DEPTH = 0.1
+STIFFNESS = 0.05
+ADHESION = 0.004
+RANGE = 0.3
+ANGLE = 0.75
 
 
 def random_cells(n, degree, key, deformation=0.05):
@@ -27,115 +31,166 @@ def random_cells(n, degree, key, deformation=0.05):
     return positions, radii, morphologies, active
 
 
-@pytest.mark.parametrize("degree", [0, 4])
-def test_reduces_to_morse_for_spheres(degree):
-    positions, radii, _, active = random_cells(8, degree, jax.random.key(1))
-    morphologies = harmonics.sphere(radii, degree)
+def test_cap_weights():
+    """Averaging over a cap is a factor per degree."""
+    _, _, morphologies, _ = random_cells(1, 4, jax.random.key(3), deformation=0.1)
+    morphology = morphologies[0]
+    u = np.array([0.3, -0.5, 0.8])
+    u = u / np.linalg.norm(u)
+    angle = 0.6
 
-    expected = morse_force(positions, radii, active, WIDTH, DEPTH)
-    forces, morphology_forces = harmonic_morse_force(
-        positions, morphologies, active, WIDTH, DEPTH
+    rng = np.random.default_rng(0)
+    v = rng.normal(size=(400_000, 3))
+    v = v / np.linalg.norm(v, axis=1, keepdims=True)
+    v = jnp.array(v[v @ u > np.cos(angle)], dtype=jnp.float32)
+    expected = harmonics.radial_extent(morphology[None], v).mean()
+
+    weights = cap_weights(4, angle)
+    actual = harmonics.radial_extent(morphology * weights, jnp.array(u, jnp.float32))
+    np.testing.assert_allclose(actual, expected, rtol=5e-3)
+    # no averaging for an angle of zero
+    np.testing.assert_allclose(cap_weights(4, 0.0), 1.0)
+
+
+def test_cap_gaps():
+    positions, radii, morphologies, _ = random_cells(5, 4, jax.random.key(1))
+    index_i, index_j = jnp.triu_indices(5, k=1)
+    distances = jnp.linalg.norm(positions[index_j] - positions[index_i], axis=-1)
+
+    # spheres: distance between the surfaces, for any angle
+    spheres = harmonics.sphere(radii, 4)
+    np.testing.assert_allclose(
+        cap_gaps(positions, spheres, ANGLE),
+        distances - radii[index_i] - radii[index_j],
+        atol=1e-4,
+    )
+    # no averaging: the gap on the center line
+    np.testing.assert_allclose(
+        cap_gaps(positions, morphologies, 0.0),
+        centerline_gaps(positions, morphologies),
+        atol=1e-6,
     )
 
-    np.testing.assert_allclose(forces, expected, atol=1e-5)
-    assert morphology_forces.shape == morphologies.shape
-    # no forces on inactive cells
-    assert jnp.all(forces[~active] == 0)
-    assert jnp.all(morphology_forces[~active] == 0)
+    # A dent towards the other cell with a bulge around it (zonal harmonic of
+    # degree 4 around the center line) opens the gap on the center line, but
+    # hardly changes the gap averaged over the caps.
+    positions = jnp.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.9]])
+    spheres = harmonics.sphere(jnp.ones((2,)), 4)
+    dented = spheres.at[:, 20].set(-0.15)
+    opened_center = centerline_gaps(positions, dented) - centerline_gaps(
+        positions, spheres
+    )
+    opened_caps = cap_gaps(positions, dented, 1.0) - cap_gaps(positions, spheres, 1.0)
+    assert opened_center[0] > 0.2
+    assert abs(opened_caps[0]) < 0.1 * opened_center[0]
+
+
+def test_forces_between_spheres():
+    """Forces between two spheres as a function of their distance."""
+    radii = jnp.array([1.0, 0.6])
+    reduced = 1.0 * 0.6 / 1.6
+    pull = 2 * np.pi * reduced * ADHESION
+
+    def force_on_second(distance, degree):
+        positions = jnp.array([[0.0, 0.0, 0.0], [distance, 0.0, 0.0]])
+        forces, morphology_forces = contact_force(
+            positions,
+            harmonics.sphere(radii, degree),
+            jnp.ones((2,), dtype=bool),
+            STIFFNESS,
+            ADHESION,
+            RANGE,
+        )
+        np.testing.assert_allclose(forces[0], -forces[1], atol=1e-9)
+        np.testing.assert_allclose(forces[:, 1:], 0.0, atol=1e-9)
+        return forces[1, 0]
+
+    for degree in (0, 4):
+        # no interaction beyond the range of the adhesion
+        np.testing.assert_allclose(force_on_second(1.6 + 0.31, degree), 0.0, atol=1e-9)
+        # attraction sets in linearly
+        np.testing.assert_allclose(
+            force_on_second(1.6 + 0.15, degree), -0.5 * pull, rtol=1e-3
+        )
+        # in contact: constant adhesion, repulsion proportional to the
+        # indentation
+        np.testing.assert_allclose(
+            force_on_second(1.6 - 0.2, degree),
+            -pull + 2 * np.pi * reduced * STIFFNESS * 0.2,
+            rtol=1e-3,
+        )
+        # equilibrium at an indentation of adhesion / stiffness
+        np.testing.assert_allclose(
+            force_on_second(1.6 - ADHESION / STIFFNESS, degree), 0.0, atol=1e-7
+        )
 
 
 def test_analytic_forces():
     """Compare autodiff forces against the expressions in FORCES.md."""
     degree = 4
     positions, _, morphologies, _ = random_cells(2, degree, jax.random.key(2))
+    # make sure the cells are in contact
+    positions = jnp.array([[0.0, 0.0, 0.0], [0.9, 0.5, -0.4]])
     active = jnp.array([True, True])
 
-    # without surface samples, the gap is measured along the center line
-    forces, morphology_forces = harmonic_morse_force(
-        positions, morphologies, active, WIDTH, DEPTH, num_samples=0
+    forces, morphology_forces = contact_force(
+        positions, morphologies, active, STIFFNESS, ADHESION, RANGE, ANGLE
     )
 
+    weights = cap_weights(degree, ANGLE)
     offset = positions[1] - positions[0]
     distance = jnp.linalg.norm(offset)
     u = offset / distance
 
     def extent(morphology, direction):
-        # degree-0 homogeneous extension of r(u), its gradient is tangential
+        # averaged over the cap around the direction; extended to all of R^3
+        # such that it does not change along rays, its gradient is tangential
         return harmonics.radial_extent(
-            morphology, direction / jnp.linalg.norm(direction)
+            morphology * weights, direction / jnp.linalg.norm(direction)
         )
 
     gap = distance - extent(morphologies[0], u) - extent(morphologies[1], -u)
+    assert gap < 0
     np.testing.assert_allclose(
-        contact_gaps(positions, morphologies, num_samples=0)[0], gap, rtol=1e-5
+        cap_gaps(positions, morphologies, ANGLE)[0], gap, rtol=1e-4
     )
 
-    e = jnp.exp(-gap / WIDTH)
-    dv_dh = 2 * DEPTH / WIDTH * e * (1 - e)
+    radii = harmonics.mean_radius(morphologies)
+    reduced = radii[0] * radii[1] / (radii[0] + radii[1])
+    # derivative of the energy with respect to the gap (in contact)
+    de_dh = 2 * np.pi * reduced * (STIFFNESS * gap + ADHESION)
+
     grad_i = jax.grad(extent, argnums=1)(morphologies[0], u)
     grad_j = jax.grad(extent, argnums=1)(morphologies[1], -u)
-    force_j = -dv_dh * (u - (grad_i - grad_j) / distance)
+    force_j = -de_dh * (u - (grad_i - grad_j) / distance)
+    np.testing.assert_allclose(forces[1], force_j, rtol=1e-3, atol=1e-6)
+    np.testing.assert_allclose(forces[0], -force_j, rtol=1e-3, atol=1e-6)
 
-    np.testing.assert_allclose(forces[1], force_j, rtol=1e-4)
-    np.testing.assert_allclose(forces[0], -force_j, rtol=1e-4)
-
-    basis = harmonics.real_sph_harm(u, degree)
+    # degrees 1 and higher (the coefficient of degree 0 sets the mean radius,
+    # which the energy depends on as well)
+    basis = harmonics.real_sph_harm(u, degree) * weights
     np.testing.assert_allclose(
-        morphology_forces[0], dv_dh * basis, rtol=1e-4, atol=1e-5
+        morphology_forces[0, 1:], de_dh * basis[1:], rtol=1e-3, atol=1e-6
     )
     np.testing.assert_allclose(
-        morphology_forces[1],
-        dv_dh * basis * harmonics.parities(degree),
-        rtol=1e-4,
-        atol=1e-5,
+        morphology_forces[1, 1:],
+        (de_dh * basis * harmonics.parities(degree))[1:],
+        rtol=1e-3,
+        atol=1e-6,
     )
-
-
-def test_detects_overlap_off_center_line():
-    """Two parallel rods overlap at their ends, but not between their centers."""
-    degree = 4
-    # prolate cells along z: r(u) = 1 + 0.5 * P_2(z)
-    morphology = harmonics.sphere(jnp.ones(()), degree)
-    morphology = morphology.at[6].set(0.5 / np.sqrt(5.0 / (4.0 * np.pi)))
-    z = jnp.array([0.0, 0.0, 1.0])
-    x = jnp.array([1.0, 0.0, 0.0])
-    np.testing.assert_allclose(harmonics.radial_extent(morphology, z), 1.5, rtol=1e-5)
-    np.testing.assert_allclose(harmonics.radial_extent(morphology, x), 0.75, rtol=1e-5)
-
-    # tilt one of them such that the tips cross
-    tilted = morphology.at[5].set(0.3).at[7].set(0.3)
-    morphologies = jnp.stack((morphology, tilted))
-    positions = jnp.array([[0.0, 0.0, 0.0], [1.7, 0.0, 0.0]])
-
-    centerline = contact_gaps(positions, morphologies, num_samples=0)[0]
-    gap = contact_gaps(positions, morphologies)[0]
-
-    # find the true gap by brute force
-    directions, basis = harmonics.surface_samples(degree, 20_000)
-    points = positions[0] + (basis @ morphologies[0])[:, None] * directions
-    offsets = points - positions[1]
-    distances = jnp.linalg.norm(offsets, axis=-1)
-    true_gap = (
-        distances
-        - harmonics.real_sph_harm(offsets / distances[:, None], degree)
-        @ morphologies[1]
-    ).min()
-
-    assert centerline > 0.1
-    assert true_gap < -0.05
-    np.testing.assert_allclose(gap, true_gap, atol=0.05)
 
 
 def test_forces_are_gradients():
     """Forces match finite differences of the potential."""
     positions, _, morphologies, active = random_cells(5, 4, jax.random.key(6))
-    positions = 1.5 * positions
+    # closer together, such that cells are in contact
+    positions = 0.5 * positions
 
     def potential(p, m):
-        return harmonic_morse_potential(p, m, active, WIDTH, DEPTH)
+        return contact_potential(p, m, active, STIFFNESS, ADHESION, RANGE)
 
-    forces, morphology_forces = harmonic_morse_force(
-        positions, morphologies, active, WIDTH, DEPTH
+    forces, morphology_forces = contact_force(
+        positions, morphologies, active, STIFFNESS, ADHESION, RANGE
     )
     eps = 1e-2
     key1, key2 = jax.random.split(jax.random.key(7))
@@ -147,21 +202,37 @@ def test_forces_are_gradients():
         - potential(positions - eps * dp, morphologies - eps * dm)
     ) / (2 * eps)
     analytic = -(forces * dp).sum() - (morphology_forces * dm).sum()
-    np.testing.assert_allclose(analytic, numeric, rtol=5e-2, atol=1e-4)
+    assert abs(analytic) > 1e-3
+    np.testing.assert_allclose(analytic, numeric, rtol=5e-2, atol=1e-5)
 
 
-def test_translation_invariance():
-    """Only the relative arrangement of cells matters."""
+def test_translation_invariance_and_inactive_cells():
+    """Only the relative arrangement of active cells matters."""
     positions, _, morphologies, active = random_cells(6, 4, jax.random.key(3))
-    energy = harmonic_morse_potential(positions, morphologies, active, WIDTH, DEPTH)
-    shifted = harmonic_morse_potential(
-        positions + jnp.array([1.0, -2.0, 3.0]), morphologies, active, WIDTH, DEPTH
-    )
-    np.testing.assert_allclose(energy, shifted, rtol=1e-4)
+    # closer together, such that cells are in contact; inactive cells are all
+    # at the same position
+    positions = jnp.where(active[:, None], 0.4 * positions, 0.0)
 
-    # total force vanishes
-    forces, _ = harmonic_morse_force(positions, morphologies, active, WIDTH, DEPTH)
-    np.testing.assert_allclose(forces.sum(0), 0.0, atol=1e-5)
+    def potential(p):
+        return contact_potential(p, morphologies, active, STIFFNESS, ADHESION, RANGE)
+
+    np.testing.assert_allclose(
+        potential(positions),
+        potential(positions + jnp.array([1.0, -2.0, 3.0])),
+        rtol=1e-4,
+        atol=1e-7,
+    )
+
+    forces, morphology_forces = contact_force(
+        positions, morphologies, active, STIFFNESS, ADHESION, RANGE
+    )
+    assert jnp.all(jnp.isfinite(forces))
+    assert jnp.all(jnp.isfinite(morphology_forces))
+    assert jnp.abs(forces).max() > 1e-3
+    # total force vanishes, no forces on inactive cells
+    np.testing.assert_allclose(forces.sum(0), 0.0, atol=1e-6)
+    assert jnp.all(forces[~active] == 0)
+    assert jnp.all(morphology_forces[~active] == 0)
 
 
 def test_overlap_indents_cells():
@@ -171,8 +242,8 @@ def test_overlap_indents_cells():
     morphologies = harmonics.sphere(jnp.ones((2,)), degree)
     active = jnp.array([True, True])
 
-    _, morphology_forces = harmonic_morse_force(
-        positions, morphologies, active, WIDTH, DEPTH
+    _, morphology_forces = contact_force(
+        positions, morphologies, active, STIFFNESS, ADHESION, RANGE
     )
     relaxed = relax_morphology(
         morphologies,
@@ -180,15 +251,15 @@ def test_overlap_indents_cells():
         jnp.zeros_like(morphologies),
         delta_t=1.0,
         mobility=1.0,
-        stiffness=0.1,
+        stiffness=0.02,
         max_deformation=0.9,
     )
 
     x = jnp.array([1.0, 0.0, 0.0])
     y = jnp.array([0.0, 1.0, 0.0])
     # indented at the contact, bulging out on the sides, same volume
-    assert harmonics.radial_extent(relaxed[0], x) < 1.0
-    assert harmonics.radial_extent(relaxed[1], -x) < 1.0
+    assert harmonics.radial_extent(relaxed[0], x) < 0.99
+    assert harmonics.radial_extent(relaxed[1], -x) < 0.99
     assert harmonics.radial_extent(relaxed[0], y) > 1.0
     np.testing.assert_allclose(
         harmonics.volume(relaxed), harmonics.volume(morphologies), rtol=1e-5
@@ -261,8 +332,9 @@ def test_simulation(sh_degree):
         cell_state_dims=16,
         num_molecules=3,
         delta_t=1.0,
-        morse_well_width=0.5,
-        morse_well_depth=0.01,
+        contact_stiffness=0.05,
+        contact_adhesion=0.003,
+        adhesion_range=0.5,
         morphology_stiffness=0.05,
         sh_degree=sh_degree,
     )
@@ -284,8 +356,6 @@ def test_simulation(sh_degree):
     params, static = model.partition()
 
     def loss(params):
-        import equinox as eqx
-
         trajectory = mx.simulate(eqx.combine(params, static), 10, jax.random.key(1))
         return (trajectory.position**2).sum() + (trajectory.morphology**2).sum()
 
@@ -303,55 +373,16 @@ def test_save_and_load(tmp_path):
         delta_t=1.0,
         sh_degree=3,
         max_deformation=0.7,
+        contact_stiffness=0.07,
+        contact_angle=0.5,
     )
     filename = str(tmp_path / "models" / "model.mx")
     mx.save_model(filename, model)
     loaded = mx.load_model(filename)
     assert loaded.sh_degree == 3
     assert loaded.mechanics_model.max_deformation == pytest.approx(0.7)
+    assert loaded.mechanics_model.contact_stiffness == pytest.approx(0.07)
+    assert loaded.mechanics_model.contact_angle == pytest.approx(0.5)
     a = mx.simulate(model, 5, jax.random.key(1))
     b = mx.simulate(loaded, 5, jax.random.key(1))
     np.testing.assert_allclose(a.morphology, b.morphology)
-
-
-def test_analytic_sample_gap_gradients():
-    """Compare gradients of surface sample gaps against FORCES.md."""
-    from morphix.mechanics import surface_gaps
-
-    degree = 4
-    num_samples = 16
-    k = 5
-    positions, _, morphologies, _ = random_cells(2, degree, jax.random.key(8))
-
-    def gap(positions, morphologies):
-        # sample k of cell 0 against cell 1
-        return surface_gaps(positions, morphologies, num_samples)[0, 1, k]
-
-    grad_positions, grad_morphologies = jax.grad(gap, argnums=(0, 1))(
-        positions, morphologies
-    )
-
-    directions, basis = harmonics.surface_samples(degree, num_samples)
-    u = directions[k]
-    q = positions[0] + (basis[k] @ morphologies[0]) * u - positions[1]
-    s = jnp.linalg.norm(q)
-    v = q / s
-
-    def extent(direction):
-        return harmonics.radial_extent(
-            morphologies[1], direction / jnp.linalg.norm(direction)
-        )
-
-    n = v - jax.grad(extent)(v) / s
-
-    np.testing.assert_allclose(grad_positions[0], n, rtol=1e-4, atol=1e-5)
-    np.testing.assert_allclose(grad_positions[1], -n, rtol=1e-4, atol=1e-5)
-    np.testing.assert_allclose(
-        grad_morphologies[0], (n @ u) * basis[k], rtol=1e-4, atol=1e-5
-    )
-    np.testing.assert_allclose(
-        grad_morphologies[1],
-        -harmonics.real_sph_harm(v, degree),
-        rtol=1e-4,
-        atol=1e-5,
-    )
