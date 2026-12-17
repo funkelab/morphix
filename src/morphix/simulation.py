@@ -4,8 +4,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from . import harmonics
 from .cell import Cell
+from .division import divide_morphology
 from .indexing import masks_to_indices
 from .models import Model, SplitModel
 
@@ -135,19 +135,16 @@ def split_cell(cell: Cell, split_model: SplitModel, extended_attributes=False):
     daughter_a_state = state_ratio * cell.state
     daughter_b_state = (1.0 - state_ratio) * cell.state
 
-    # daughters inherit the shape of the parent, scaled to their share of the
-    # volume (the volume is proportional to the cube of the coefficients)
-    daughter_a_morphology = cell.morphology * volume_ratio ** (1.0 / 3)
-    daughter_b_morphology = cell.morphology * (1.0 - volume_ratio) ** (1.0 / 3)
-
-    # compute positions of daughter cells by moving them along the division
-    # plane vector, such that their surfaces touch on the line connecting them
-    daughter_a_position = cell.position + division_plane * harmonics.radial_extent(
-        daughter_b_morphology, division_plane
-    )
-    daughter_b_position = cell.position - division_plane * harmonics.radial_extent(
-        daughter_a_morphology, -division_plane
-    )
+    # the daughters fill the place of the parent: the parent is cut along the
+    # division plane, each daughter gets the shape of its part
+    (
+        daughter_a_morphology,
+        offset_a,
+        daughter_b_morphology,
+        offset_b,
+    ) = divide_morphology(cell.morphology, division_plane, volume_ratio)
+    daughter_a_position = cell.position + offset_a
+    daughter_b_position = cell.position + offset_b
 
     if extended_attributes:
         cell = cell.replace(
